@@ -1,7 +1,7 @@
-// Adds sample quizzes for an existing admin, so a fresh database has something to host:
-// `npm run db:seed -- host@example.com`. The quizzes go through the same service and
-// validation as the quiz builder, are owned by that admin and can be edited or deleted
-// like any other. Running it again skips quizzes that admin already has. Refused in production.
+// Adds sample quizzes for an existing account, so it has something to host once it takes the
+// Hosting class: `npm run db:seed -- you@example.com`. The quizzes go through the same service and
+// validation as the quiz builder, are owned by that account and can be edited or deleted like
+// any other. Running it again skips quizzes that account already has. Refused in production.
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -62,7 +62,7 @@ const SAMPLE_QUIZZES = [
 
 const email = z.email().safeParse(process.argv[2]?.trim().toLowerCase());
 if (!email.success) {
-  console.error('Usage: npm run db:seed -- admin@example.com   (an existing admin account)');
+  console.error('Usage: npm run db:seed -- you@example.com   (an account that has signed in once)');
   process.exit(1);
 }
 const config = loadConfig({ ...process.env, LOG_LEVEL: 'silent' });
@@ -73,9 +73,9 @@ if (config.isProduction) {
 
 const prisma = createPrismaClient(config);
 try {
-  const owner = await prisma.user.findFirst({ where: { email: email.data, role: 'admin' } });
+  const owner = await prisma.user.findFirst({ where: { email: email.data } });
   if (!owner) {
-    console.error(`No admin uses ${email.data}. Register it, run "npm run admin:promote -- ${email.data}", then try again.`);
+    console.error(`No account uses ${email.data}. Sign in with it once, then try again.`);
     process.exitCode = 1;
   } else {
     const quizzes = createQuizService({ prisma });

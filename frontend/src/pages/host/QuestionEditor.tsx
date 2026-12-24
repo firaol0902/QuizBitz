@@ -2,7 +2,7 @@ import { Button } from '../../components/ui/Button';
 import { TextField } from '../../components/ui/TextField';
 import type { QuizQuestion } from '../../types/quiz';
 import { LIMITS } from '../../utils/validation';
-import { TIME_LIMITS } from './quizDraft';
+import { POINTS, TIME_LIMITS } from './quizDraft';
 
 interface QuestionEditorProps {
   number: number;
@@ -31,20 +31,36 @@ export function QuestionEditor({ number, question, errors, onChange, onRemove }:
         error={errors[question.id]}
         onChange={(event) => onChange({ ...question, text: event.target.value })}
       />
-      <label className="flex flex-wrap items-center gap-3 font-bold">
-        Time to answer
-        <select
-          value={question.timeLimitSeconds}
-          onChange={(event) => onChange({ ...question, timeLimitSeconds: Number(event.target.value) })}
-          className="min-h-11 rounded-2xl border-2 border-line bg-navy px-3 text-white"
-        >
-          {TIME_LIMITS.map((seconds) => (
-            <option key={seconds} value={seconds}>
-              {seconds} seconds
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
+        <label className="flex flex-wrap items-center gap-3 font-bold">
+          Time to answer
+          <select
+            value={question.timeLimitSeconds}
+            onChange={(event) => onChange({ ...question, timeLimitSeconds: Number(event.target.value) })}
+            className="min-h-11 rounded-2xl border-2 border-line bg-navy px-3 text-white"
+          >
+            {TIME_LIMITS.map((seconds) => (
+              <option key={seconds} value={seconds}>
+                {seconds} seconds
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="w-56">
+          <TextField
+            label="Points for a correct answer"
+            type="number"
+            inputMode="numeric"
+            min={POINTS.min}
+            max={POINTS.max}
+            step={1}
+            value={Number.isNaN(question.points) ? '' : question.points}
+            hint={`${POINTS.min}–${POINTS.max}; harder questions deserve more`}
+            error={errors[`${question.id}:points`]}
+            onChange={(event) => onChange({ ...question, points: event.target.valueAsNumber })}
+          />
+        </div>
+      </div>
       <p className="text-sm text-muted">Select the circle next to the correct answer.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         {question.options.map((option, i) => (

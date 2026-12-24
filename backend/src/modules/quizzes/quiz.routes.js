@@ -4,7 +4,10 @@ import { requireRole } from '../../middleware/authenticate.js';
 import { validate } from '../../middleware/validate.js';
 import { quizIdParams, quizInputSchema } from './quiz.schemas.js';
 
-/** Quiz authoring is for hosts, which are admins. Every query is also scoped to the owner. */
+/**
+ * Quiz authoring is for the current host, the only admin. Every query is also scoped to the
+ * owner, so a host only ever sees, edits or hosts their own quizzes.
+ */
 export function createQuizRouter({ quizService }) {
   const router = Router();
   router.use(requireRole('admin'));

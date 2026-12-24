@@ -12,6 +12,7 @@ describe('quiz payload', () => {
           saved: true,
           text: 'Saved?',
           timeLimitSeconds: 30,
+          points: 40,
           options: [
             { id: 'a', text: 'A' },
             { id: 'b', text: 'B' },
@@ -25,6 +26,7 @@ describe('quiz payload', () => {
           saved: false,
           text: 'New?',
           timeLimitSeconds: 20,
+          points: 10,
           options: [{ id: 'w', text: 'W' }, { id: 'x', text: 'X' }, { id: 'y', text: 'Y' }, { id: 'z', text: 'Z' }],
           correctOptionId: null,
         },
@@ -34,6 +36,7 @@ describe('quiz payload', () => {
       id: '11111111-1111-4111-8111-111111111111',
       text: 'Saved?',
       timeLimitSeconds: 30,
+      points: 40,
       options: [{ text: 'A' }, { text: 'B' }, { text: 'C' }, { text: 'D' }],
       correctIndex: 2,
     });
@@ -53,15 +56,25 @@ describe('clock correction', () => {
       players: [],
       me: null,
       myScore: 0,
+      questionCount: 1,
       phase: 'question' as const,
-      answeredCount: 0,
-      myAnswerId: null,
-      question: { id: 'q', text: 'T', options: [], number: 1, total: 1, endsAt: 20_000, durationSeconds: 20 },
+      submitted: false,
+      question: { id: 'q', text: 'T', options: [], number: 1, total: 1, points: 10, endsAt: 20_000, durationSeconds: 20 },
       serverTime: 5_000,
     };
     // This device's clock runs 2 s behind the server's.
     const local = toLocalClock(state, 3_000);
     expect(local).not.toHaveProperty('serverTime');
     expect('question' in local && local.question.endsAt).toBe(18_000);
+  });
+
+  it('moves the next-question time after feedback onto this device’s clock', () => {
+    const state = {
+      gameId: 'g', code: '123456', quizTitle: 'Q', questionCount: 2, players: [], me: null, myScore: 10,
+      phase: 'feedback' as const, result: 'correct' as const, pointsDelta: 10, number: 1, total: 2,
+      nextAt: 7_000, serverTime: 5_000,
+    };
+    const local = toLocalClock(state, 3_000);
+    expect(local.phase === 'feedback' && local.nextAt).toBe(5_000);
   });
 });

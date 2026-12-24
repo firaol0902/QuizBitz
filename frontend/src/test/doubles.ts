@@ -22,14 +22,17 @@ export const gameService = {
   leave: vi.fn(),
   connect: vi.fn(),
   hostOverview: vi.fn(),
+  hostStatus: vi.fn(),
+  claimHost: vi.fn(),
   results: vi.fn(),
+  leaderboard: vi.fn(),
   myGames: vi.fn(),
 };
 export const adminService = {
   getOverview: vi.fn(),
   listUsers: vi.fn(),
-  setRole: vi.fn(),
   getCacheStats: vi.fn(),
+  evictLeaderboard: vi.fn(),
   listSessions: vi.fn(),
   revokeSession: vi.fn(),
 };
@@ -37,8 +40,6 @@ export const authService = {
   getProviders: vi.fn(),
   me: vi.fn(),
   logout: vi.fn(),
-  login: vi.fn(),
-  register: vi.fn(),
   startGoogleLogin: vi.fn(),
 };
 
@@ -52,7 +53,8 @@ export function resetDoubles() {
   for (const group of [quizService, gameService, adminService, authService]) {
     Object.values(group).forEach((fn) => fn.mockReset());
   }
-  authService.getProviders.mockResolvedValue({ google: false, password: true });
+  authService.getProviders.mockResolvedValue({ google: true });
+  gameService.hostStatus.mockResolvedValue({ taken: false, hostName: null, isMe: false });
 }
 
 export async function signInAs(user: CurrentUser | null) {
@@ -74,8 +76,8 @@ export function createSessionDouble(initial: GameState) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    submitAnswer: vi.fn(async () => {}),
-    advance: vi.fn(async () => {}),
+    submitAnswer: vi.fn(async (_questionId: string, _optionId: string) => {}),
+    start: vi.fn(async () => {}),
     end: vi.fn(async () => {}),
     dispose: vi.fn(),
   } satisfies GameSession;

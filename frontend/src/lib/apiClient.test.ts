@@ -108,12 +108,6 @@ describe('401 handling', () => {
     expect(fetchMock.mock.calls.filter(([url]) => url === '/auth/refresh')).toHaveLength(1);
   });
 
-  it('does not refresh when a sign-in attempt is rejected', async () => {
-    const fetchMock = stubFetch(() => Response.json({ error: { code: 'INVALID_CREDENTIALS', message: 'Email or password is incorrect' } }, { status: 401 }));
-    await expect(apiRequest('/auth/password-login', { method: 'POST', body: {} })).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS' });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
   it('never tries to refresh a failed refresh', async () => {
     const fetchMock = stubFetch(() => Response.json({ error: { code: 'REFRESH_FAILED' } }, { status: 401 }));
     await expect(apiRequest('/auth/refresh', { method: 'POST' })).rejects.toMatchObject({ status: 401 });

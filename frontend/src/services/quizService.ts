@@ -12,6 +12,7 @@ interface QuizDto {
     id: string;
     text: string;
     timeLimitSeconds: number;
+    points: number;
     options: { id: string; text: string }[];
     correctIndex: number | null;
   }[];
@@ -25,6 +26,7 @@ function fromDto(dto: QuizDto): Quiz {
       saved: true,
       text: question.text,
       timeLimitSeconds: question.timeLimitSeconds,
+      points: question.points,
       options: question.options,
       correctOptionId: question.correctIndex === null ? null : (question.options[question.correctIndex]?.id ?? null),
     })),
@@ -42,6 +44,7 @@ export function toInput(draft: QuizDraft) {
         ...(question.saved ? { id: question.id } : {}),
         text: question.text,
         timeLimitSeconds: question.timeLimitSeconds,
+        points: question.points,
         options: question.options.map((option) => ({ text: option.text })),
         correctIndex: correctIndex === -1 ? null : correctIndex,
       };

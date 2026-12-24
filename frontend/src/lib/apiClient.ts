@@ -31,8 +31,6 @@ interface RequestOptions {
 
 const UNSAFE: ReadonlySet<Method> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 export const REFRESH_PATH = '/auth/refresh';
-// A 401 from these means "wrong credentials", not "session expired", so refreshing is pointless.
-const NO_REFRESH = new Set<string>([REFRESH_PATH, '/auth/password-login', '/auth/register']);
 
 export function readCookie(name: string): string | undefined {
   for (const part of document.cookie.split(';')) {
@@ -100,7 +98,7 @@ export function refreshSession(): Promise<boolean> {
 export async function apiRequest<T>(path: `/${string}`, options: RequestOptions = {}): Promise<T> {
   let response = await send(path, options);
 
-  if (response.status === 401 && !NO_REFRESH.has(path)) {
+  if (response.status === 401 && path !== REFRESH_PATH) {
     if (await refreshSession()) response = await send(path, options);
   }
   if (!response.ok) throw await toError(response);

@@ -24,7 +24,6 @@ it('is admin-only for every route', async () => {
     expect((await as(user).get(path)).status).toBe(403);
     expect((await request(h.app).get(path)).status).toBe(401);
   }
-  expect((await as(user).patch(`/api/admin/users/${user.user.id}/role`, { role: 'admin' })).status).toBe(403);
   expect((await h.prisma.user.findUnique({ where: { id: user.user.id } })).role).toBe('user');
 });
 
@@ -43,20 +42,9 @@ describe('users', () => {
     expect((await as(admin).get('/api/admin/users?role=owner')).status).toBe(400);
   });
 
-  it('changes roles, but never the acting admin\'s own', async () => {
-    await as(admin).patch(`/api/admin/users/${user.user.id}/role`, { role: 'admin' }).expect(200);
-    expect((await h.prisma.user.findUnique({ where: { id: user.user.id } })).role).toBe('admin');
-    // Takes effect on the next request: roles are read from the database every time.
-    await as(user).get('/api/admin/overview').expect(200);
-    await as(admin).patch(`/api/admin/users/${user.user.id}/role`, { role: 'user' }).expect(200);
-    await as(user).get('/api/admin/overview').expect(403);
-
-    const self = await as(admin).patch(`/api/admin/users/${admin.user.id}/role`, { role: 'user' }).expect(403);
-    expect(self.body.error.code).toBe('CANNOT_CHANGE_OWN_ROLE');
-  });
-
-  it('needs the CSRF header to change roles', async () => {
-    await request(h.app).patch(`/api/admin/users/${user.user.id}/role`).set('Cookie', admin.cookie).send({ role: 'admin' }).expect(403);
+  it('offers no way to change a role: the admin is whoever holds the Hosting class', async () => {
+    expect((await as(admin).patch(`/api/admin/users/${user.user.id}/role`, { role: 'admin' })).status).toBe(404);
+    expect((await h.prisma.user.findUnique({ where: { id: user.user.id } })).role).toBe('user');
   });
 });
 
@@ -102,11 +90,35 @@ describe('cache statistics', () => {
     expect(after.misses).toBe(before.misses + 1);
     expect(after.hits).toBe(before.hits + 1);
     const entry = after.entries.find((e) => e.key === `leaderboard:${game.id}`);
+    expect(entry).toMatchObject({ gameId: game.id });
     expect(entry.ttlSeconds).toBeGreaterThan(3500);
 
     const overview = (await as(admin).get('/api/admin/overview')).body.data;
     expect(overview.users).toBeGreaterThanOrEqual(2);
     expect(overview.cacheHitRate).toBeGreaterThan(0);
+    await h.redis.del(`leaderboard:${game.id}`);
+  });
+
+  it('lets only an admin evict a cached leaderboard, so the next read is a real miss', async () => {
+    const game = await h.prisma.game.create({
+      data: {
+        joinCode: '8' + String(Date.now()).slice(-5),
+        host: { connect: { id: admin.user.id } },
+        quiz: { create: { title: 'Evict quiz', owner: { connect: { id: admin.user.id } } } },
+      },
+    });
+    await h.services.leaderboard.get(game.id);
+    expect((await h.services.leaderboard.get(game.id)).cache).toBe('HIT');
+
+    const path = `/api/admin/cache/leaderboards/${game.id}`;
+    expect((await as(user).del(path)).status).toBe(403);
+    expect((await request(h.app).delete(path).set('Cookie', admin.headers.Cookie)).status).toBe(403); // no CSRF header
+    expect(await h.redis.exists(`leaderboard:${game.id}`)).toBe(1);
+    expect((await as(admin).del('/api/admin/cache/leaderboards/not-a-uuid')).status).toBe(400);
+
+    await as(admin).del(path).expect(204);
+    expect(await h.redis.exists(`leaderboard:${game.id}`)).toBe(0);
+    expect((await h.services.leaderboard.get(game.id)).cache).toBe('MISS');
     await h.redis.del(`leaderboard:${game.id}`);
   });
 });

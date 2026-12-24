@@ -1,6 +1,6 @@
 import { io, type Socket } from 'socket.io-client';
 import { ApiError, apiRequest, refreshSession } from '../lib/apiClient';
-import type { ConnectionStatus, GameResults, GameState, HostOverview, PlayedGame } from '../types/game';
+import type { CachedLeaderboard, ConnectionStatus, GameResults, GameState, HostOverview, HostStatus, PlayedGame } from '../types/game';
 import type { GameService, GameSession } from './contracts';
 
 type Ack = { ok: true; state?: ServerState } | { ok: false; error: { code: string; message: string } };
@@ -15,7 +15,8 @@ const ACK_TIMEOUT_MS = 8000;
 export function toLocalClock(state: ServerState, receivedAt: number): GameState {
   const { serverTime, ...rest } = state;
   const offset = serverTime - receivedAt;
-  if ('question' in rest) return { ...rest, question: { ...rest.question, endsAt: rest.question.endsAt - offset } };
+  if (rest.phase === 'question') return { ...rest, question: { ...rest.question, endsAt: rest.question.endsAt - offset } };
+  if (rest.phase === 'feedback') return { ...rest, nextAt: rest.nextAt - offset };
   return rest;
 }
 
@@ -63,11 +64,11 @@ function connectToGame(gameId: string): Promise<GameSession> {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      async submitAnswer(optionId) {
-        ensureOk(await emitWithAck(socket, 'game:answer', { gameId, optionId }));
+      async submitAnswer(questionId, optionId) {
+        ensureOk(await emitWithAck(socket, 'game:answer', { gameId, questionId, optionId }));
       },
-      async advance() {
-        ensureOk(await emitWithAck(socket, 'host:advance', { gameId }));
+      async start() {
+        ensureOk(await emitWithAck(socket, 'host:start', { gameId }));
       },
       async end() {
         ensureOk(await emitWithAck(socket, 'host:end', { gameId }));
@@ -114,6 +115,9 @@ export const httpGameService: GameService = {
   leave: (gameId) => apiRequest(`/api/games/${encodeURIComponent(gameId)}/leave`, { method: 'POST' }),
   connect: connectToGame,
   hostOverview: () => apiRequest<HostOverview>('/api/host/overview'),
+  hostStatus: () => apiRequest<HostStatus>('/api/host/status'),
+  claimHost: () => apiRequest<HostStatus>('/api/host/claim', { method: 'POST' }),
   results: (gameId) => apiRequest<GameResults>(`/api/games/${encodeURIComponent(gameId)}/results`),
+  leaderboard: (gameId) => apiRequest<CachedLeaderboard>(`/api/games/${encodeURIComponent(gameId)}/leaderboard`),
   myGames: () => apiRequest<PlayedGame[]>('/api/me/games'),
 };

@@ -38,8 +38,14 @@ export function createApp({ config, logger, healthChecks, services }) {
 
   app.use(authenticate(services.sessionService));
   app.use(csrfProtection(config));
-  const onSessionRevoked = (sessionId) => services.realtime.disconnectSession(sessionId);
-  app.use('/auth', createAuthRouter({ config, ...services, onSessionRevoked }));
+  // Requests from the host keep the Hosting class from being freed as idle.
+  app.use((req, res, next) => {
+    if (req.auth?.user.role === 'admin') {
+      services.hostService.touch(req.auth.user.id).catch((err) => req.log.warn({ err }, 'Host activity not recorded'));
+    }
+    next();
+  });
+  app.use('/auth', createAuthRouter({ config, ...services, onSessionRevoked: services.sessionEnded }));
   app.use('/api', createApiRouter({ healthChecks, services }));
 
   app.use(notFoundHandler);

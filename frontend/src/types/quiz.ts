@@ -16,6 +16,8 @@ export interface QuizQuestion {
   saved: boolean;
   text: string;
   timeLimitSeconds: number;
+  /** What a correct answer earns, 1–100. NaN while the field is empty. */
+  points: number;
   options: AnswerChoice[];
   correctOptionId: string | null;
 }

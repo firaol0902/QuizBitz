@@ -8,6 +8,7 @@ export function createGameRouter({ engine, gameQueries, leaderboard }) {
   const router = Router();
   router.use(requireAuth);
 
+  // Only the holder of the Hosting class (the admin) opens rooms.
   router.post('/', requireRole('admin'), validate({ body: createGameSchema }), async (req, res) =>
     sendData(res, await engine.createGame(req.auth.user, req.valid.body.quizId), 201),
   );
@@ -21,14 +22,15 @@ export function createGameRouter({ engine, gameQueries, leaderboard }) {
     res.status(204).end();
   });
 
-  // The cached endpoint: X-Cache says whether Redis answered (HIT), had to be filled (MISS),
-  // or was unavailable so PostgreSQL answered directly (BYPASS).
+  // The cached endpoint. Both the X-Cache header and the body say whether Redis answered (HIT),
+  // had to be filled from PostgreSQL (MISS), or was unavailable so PostgreSQL answered directly
+  // (BYPASS); the results page shows it.
   router.get('/:gameId/leaderboard', validate({ params: gameIdParams }), async (req, res) => {
     await gameQueries.assertCanView(req.auth.user, req.valid.params.gameId);
-    const { board, cache } = await leaderboard.get(req.valid.params.gameId);
+    const { board, cache, ttlSeconds } = await leaderboard.get(req.valid.params.gameId);
     res.set('X-Cache', cache);
     res.set('Cache-Control', 'no-store');
-    sendData(res, board);
+    sendData(res, { entries: board, cache: { status: cache, ttlSeconds } });
   });
 
   router.get('/:gameId/results', validate({ params: gameIdParams }), async (req, res) =>

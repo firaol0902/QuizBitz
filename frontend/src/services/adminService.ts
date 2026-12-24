@@ -10,10 +10,9 @@ export const httpAdminService: AdminService = {
     if (role) params.set('role', role);
     return apiRequest<UserPage>(`/api/admin/users?${params.toString()}`);
   },
-  setRole: async (userId, role) => {
-    await apiRequest(`/api/admin/users/${encodeURIComponent(userId)}/role`, { method: 'PATCH', body: { role } });
-  },
   getCacheStats: () => apiRequest<CacheStats>('/api/admin/cache'),
+  evictLeaderboard: (gameId) =>
+    apiRequest<void>(`/api/admin/cache/leaderboards/${encodeURIComponent(gameId)}`, { method: 'DELETE' }),
   listSessions: () => apiRequest<UserSession[]>('/api/admin/sessions'),
   revokeSession: (sessionId) => apiRequest<void>(`/api/admin/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }),
 };

@@ -13,8 +13,9 @@ export function AppLayout() {
   const user = state.status === 'signedIn' ? state.user : null;
 
   const links = [
-    { to: '/join', label: 'Join' },
+    { to: '/join', label: 'Class room' },
     ...(user ? [{ to: '/me/games', label: 'My games' }] : []),
+    // Only the holder of the Hosting class is an admin.
     ...(user?.role === 'admin'
       ? [
           { to: '/host', label: 'Host' },

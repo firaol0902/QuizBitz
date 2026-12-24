@@ -42,15 +42,6 @@ const envSchema = z
     // registered; sign-in then reports a configuration error instead of pretending to work.
     GOOGLE_CLIENT_ID: optionalText,
     GOOGLE_CLIENT_SECRET: optionalText,
-    // Verified Google emails that are made admins when they sign in. The only way to get the
-    // first admin; later admins can be promoted from the admin panel.
-    ADMIN_EMAILS: z
-      .string()
-      .default('')
-      .transform((value) =>
-        value.split(',').map((email) => email.trim().toLowerCase()).filter(Boolean),
-      )
-      .pipe(z.array(z.email())),
     DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
     REDIS_URL: z.url({ protocol: /^rediss?$/ }),
   })
@@ -121,7 +112,6 @@ export function loadConfig(source = process.env) {
     google: env.GOOGLE_CLIENT_ID
       ? Object.freeze({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET })
       : null,
-    adminEmails: Object.freeze(env.ADMIN_EMAILS),
     databaseUrl: env.DATABASE_URL,
     redisUrl: env.REDIS_URL,
   });

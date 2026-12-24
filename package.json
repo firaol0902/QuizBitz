@@ -21,7 +21,6 @@
     "build": "npm run build -w frontend",
     "audit": "npm audit --audit-level=high",
     "db:migrate": "npm run db:migrate -w backend",
-    "admin:promote": "npm run admin:promote -w backend --",
     "db:seed": "npm run db:seed -w backend --"
   },
   "devDependencies": {

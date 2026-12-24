@@ -3,6 +3,8 @@ import { z } from 'zod';
 export const OPTIONS_PER_QUESTION = 4;
 export const MAX_QUESTIONS = 50;
 export const TIME_LIMITS = [5, 10, 20, 30, 45, 60, 90, 120];
+/** What a correct answer earns, chosen by the author per question (harder questions, more points). */
+export const POINTS = Object.freeze({ min: 1, max: 100, default: 10 });
 
 const text = (max) => z.string().trim().max(max);
 
@@ -23,6 +25,12 @@ export const quizInputSchema = z.object({
         timeLimitSeconds: z.number().int().refine((value) => TIME_LIMITS.includes(value), {
           message: `must be one of ${TIME_LIMITS.join(', ')}`,
         }),
+        points: z
+          .number()
+          .int('Use a whole number')
+          .min(POINTS.min, `Use ${POINTS.min} to ${POINTS.max} points`)
+          .max(POINTS.max, `Use ${POINTS.min} to ${POINTS.max} points`)
+          .default(POINTS.default),
         options: z.array(z.object({ text: text(120) })).length(OPTIONS_PER_QUESTION),
         correctIndex: z.number().int().min(0).max(OPTIONS_PER_QUESTION - 1).nullable(),
       }),

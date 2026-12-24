@@ -1,20 +1,10 @@
+import { useState } from 'react';
 import { AnswerOption } from '../../components/game/AnswerOption';
-import { CountdownTimer } from '../../components/game/CountdownTimer';
-import { Leaderboard } from '../../components/game/Leaderboard';
 import { PlayerList } from '../../components/game/PlayerChip';
 import { Podium } from '../../components/game/Podium';
-import type { StateOf } from '../../types/game';
-import { formatGameCode } from '../../utils/format';
-
-// 48px or more from the lg breakpoint up, which covers projectors.
-const LONG_QUESTION = 100;
-function QuestionText({ text }: { text: string }) {
-  const size =
-    text.length > LONG_QUESTION ? 'lg:text-[clamp(3rem,3vw,4.5rem)]' : 'lg:text-[clamp(3rem,4vw,5.5rem)]';
-  return (
-    <h1 className={`max-w-7xl text-3xl leading-tight font-black wrap-anywhere ${size}`}>{text}</h1>
-  );
-}
+import { Button } from '../../components/ui/Button';
+import type { HostQuestionView, StateOf } from '../../types/game';
+import { formatGameCode, formatNumber } from '../../utils/format';
 
 const HEADING = 'text-4xl font-black lg:text-6xl';
 
@@ -50,62 +40,103 @@ export function HostLobby({ state }: { state: StateOf<'lobby'> }) {
   );
 }
 
-export function HostQuestion({ state }: { state: StateOf<'question'> }) {
-  const { question } = state;
-  return (
-    <>
-      <div className="flex w-full max-w-7xl items-center justify-between text-xl font-bold lg:text-3xl">
-        <span className="flex-1 text-left text-muted">
-          {question.number} of {question.total}
-        </span>
-        <CountdownTimer
-          key={question.id}
-          endsAt={question.endsAt}
-          durationSeconds={question.durationSeconds}
-          size="projector"
-        />
-        <span className="flex-1 text-right tabular-nums">
-          <span className="text-sun">{state.answeredCount}</span> of {state.players.length} answered
-        </span>
-      </div>
-      <QuestionText text={question.text} />
-      <ul className="grid w-full max-w-7xl gap-4 sm:grid-cols-2 lg:gap-6">
-        {question.options.map((option, i) => (
-          <li key={option.id}>
-            <AnswerOption index={i} text={option.text} size="projector" />
-          </li>
-        ))}
-      </ul>
-    </>
-  );
-}
+function QuestionPreview({ questions }: { questions: HostQuestionView[] }) {
+  const [index, setIndex] = useState(0);
+  const question = questions[Math.min(index, questions.length - 1)];
+  if (!question) return null;
+  const last = questions.length - 1;
 
-export function HostReveal({ state }: { state: StateOf<'reveal'> }) {
   return (
-    <>
-      <QuestionText text={state.question.text} />
-      <ul className="grid w-full max-w-7xl gap-4 sm:grid-cols-2 lg:gap-6">
-        {state.question.options.map((option, i) => (
-          <li key={option.id}>
+    <section aria-label="Question preview" className="flex w-full flex-col gap-4 rounded-3xl bg-surface p-4 text-left lg:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-xl font-black lg:text-2xl">
+          Question {question.number} of {questions.length}
+        </h2>
+        <div className="flex gap-2">
+          <Button variant="secondary" disabled={index === 0} onClick={() => setIndex(index - 1)}>
+            Previous
+          </Button>
+          <Button variant="secondary" disabled={index >= last} onClick={() => setIndex(index + 1)}>
+            Next
+          </Button>
+        </div>
+      </div>
+      <p className="text-sm font-bold text-muted">
+        <span className="text-sun">{formatNumber(question.points)} points</span> · {question.durationSeconds} seconds ·
+        Preview only, players are not affected
+      </p>
+      <p className="text-2xl leading-tight font-black wrap-anywhere lg:text-3xl">{question.text}</p>
+      <ul className="grid gap-3 sm:grid-cols-2">
+        {question.options.map((option, i) => (
+          <li key={option.id} className="h-24">
             <AnswerOption
               index={i}
               text={option.text}
-              size="projector"
-              count={state.answerCounts[option.id] ?? 0}
-              state={option.id === state.correctOptionId ? 'correct' : 'dimmed'}
+              count={option.count}
+              state={option.id === question.correctOptionId ? 'correct' : 'dimmed'}
             />
           </li>
         ))}
       </ul>
-    </>
+      <p className="font-bold text-muted tabular-nums">
+        {question.answered} answered · {question.correct} correct · {question.timedOut} ran out of time
+      </p>
+    </section>
   );
 }
 
-export function HostStandings({ state }: { state: StateOf<'leaderboard'> }) {
+function ProgressTable({ state }: { state: StateOf<'running'> }) {
+  const rows = [...state.progress].sort((a, b) => a.rank - b.rank);
+  return (
+    <section aria-label="Player progress" className="w-full rounded-3xl bg-surface p-4 text-left lg:p-6">
+      <h2 className="mb-3 text-xl font-black lg:text-2xl">Live standings</h2>
+      <table className="w-full">
+        <thead className="text-sm text-muted">
+          <tr>
+            <th scope="col" className="py-1 text-left">#</th>
+            <th scope="col" className="py-1 text-left">Player</th>
+            <th scope="col" className="py-1 text-left">Progress</th>
+            <th scope="col" className="py-1 text-right">Score</th>
+          </tr>
+        </thead>
+        <tbody className="font-bold">
+          {rows.map((player) => (
+            <tr key={player.id} className="border-t border-line">
+              <td className="py-2 pr-2 text-muted">{player.rank}</td>
+              <td className="max-w-40 truncate py-2 pr-2">
+                {player.nickname}
+                {!player.connected && <span className="ml-2 text-sm text-muted">(offline)</span>}
+              </td>
+              <td className="py-2 pr-2 tabular-nums">
+                {player.finished ? (
+                  <span className="text-success">Finished</span>
+                ) : (
+                  `${player.completed} of ${state.questionCount}`
+                )}
+              </td>
+              <td className="py-2 text-right tabular-nums">{formatNumber(player.score)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+/** Players move through the questions at their own pace; the host watches and can preview. */
+export function HostRunning({ state }: { state: StateOf<'running'> }) {
   return (
     <>
-      <h1 className={HEADING}>Leaderboard</h1>
-      <Leaderboard entries={state.leaderboard} size="projector" />
+      <div>
+        <h1 className={HEADING}>{state.quizTitle}</h1>
+        <p role="status" className="mt-2 text-xl font-bold lg:text-2xl">
+          {state.finishedCount} of {state.players.length} players finished
+        </p>
+      </div>
+      <div className="grid w-full max-w-7xl items-start gap-6 lg:grid-cols-[2fr_3fr]">
+        <ProgressTable state={state} />
+        <QuestionPreview questions={state.questions} />
+      </div>
     </>
   );
 }
@@ -123,7 +154,7 @@ export function HostCancelled() {
   return (
     <>
       <h1 className={HEADING}>Game ended</h1>
-      <p className="text-xl text-muted">This game was ended before the last question. Players have been told.</p>
+      <p className="text-xl text-muted">This game was ended before it started. Players have been told.</p>
     </>
   );
 }

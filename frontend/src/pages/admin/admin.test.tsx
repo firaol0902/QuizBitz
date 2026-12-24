@@ -1,6 +1,5 @@
 import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../../lib/apiClient';
 import { ADMIN, adminService, resetDoubles, signInAs } from '../../test/doubles';
 import { renderApp } from '../../test/renderApp';
 
@@ -31,23 +30,11 @@ describe('users', () => {
     await vi.waitFor(() => expect(adminService.listUsers).toHaveBeenLastCalledWith({ search: 'dawit', role: 'admin' }));
   });
 
-  it('changes a role only after confirmation, and never offers to change your own', async () => {
-    adminService.setRole.mockResolvedValue(undefined);
+  it('shows each role but offers no way to change it: the admin is whoever holds the Hosting class', async () => {
     renderApp('/admin/users');
-    expect(await screen.findByText('You')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Change role of Hana Host' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Change role of Dawit Tesfaye' }));
-    expect(adminService.setRole).not.toHaveBeenCalled();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make admin' }));
-    await vi.waitFor(() => expect(adminService.setRole).toHaveBeenCalledWith('u2', 'admin'));
-  });
-
-  it('shows the server’s refusal', async () => {
-    adminService.setRole.mockRejectedValue(new ApiError(403, 'FORBIDDEN', 'You do not have permission to do that'));
-    renderApp('/admin/users');
-    fireEvent.click(await screen.findByRole('button', { name: 'Change role of Dawit Tesfaye' }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make admin' }));
-    expect(await screen.findByText('You do not have permission to do that')).toBeInTheDocument();
+    expect(await screen.findByText('Dawit Tesfaye')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Change role/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/whoever holds the Hosting class/)).toBeInTheDocument();
   });
 });
 
@@ -68,10 +55,29 @@ describe('sessions', () => {
 
 describe('cache', () => {
   it('shows real counters and keys', async () => {
-    adminService.getCacheStats.mockResolvedValue({ available: true, hits: 30, misses: 10, ttlSeconds: 3600, entries: [{ key: 'leaderboard:g1', ttlSeconds: 3400 }] });
+    adminService.getCacheStats.mockResolvedValue({ available: true, hits: 30, misses: 10, ttlSeconds: 3600, entries: [{ key: 'leaderboard:g1', gameId: 'g1', ttlSeconds: 3400 }] });
     renderApp('/admin/cache');
     expect(await screen.findByText('75%')).toBeInTheDocument();
     expect(screen.getByText('leaderboard:g1')).toBeInTheDocument();
+  });
+
+  it('evicts a cached leaderboard through the API and reloads the real counters', async () => {
+    adminService.getCacheStats.mockResolvedValue({ available: true, hits: 1, misses: 1, ttlSeconds: 3600, entries: [{ key: 'leaderboard:g1', gameId: 'g1', ttlSeconds: 3400 }] });
+    adminService.evictLeaderboard.mockResolvedValue(undefined);
+    renderApp('/admin/cache');
+    fireEvent.click(await screen.findByRole('button', { name: 'Evict leaderboard:g1' }));
+    await vi.waitFor(() => expect(adminService.evictLeaderboard).toHaveBeenCalledWith('g1'));
+    expect(await screen.findByText(/next read of that leaderboard will be a cache MISS/)).toBeInTheDocument();
+    await vi.waitFor(() => expect(adminService.getCacheStats).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows the server’s refusal to evict', async () => {
+    const { ApiError } = await import('../../lib/apiClient');
+    adminService.getCacheStats.mockResolvedValue({ available: true, hits: 0, misses: 1, ttlSeconds: 3600, entries: [{ key: 'leaderboard:g1', gameId: 'g1', ttlSeconds: 3400 }] });
+    adminService.evictLeaderboard.mockRejectedValue(new ApiError(503, 'CACHE_UNAVAILABLE', 'Redis is unavailable, so nothing can be evicted'));
+    renderApp('/admin/cache');
+    fireEvent.click(await screen.findByRole('button', { name: 'Evict leaderboard:g1' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Redis is unavailable, so nothing can be evicted');
   });
 
   it('says so when Redis is unavailable instead of inventing numbers', async () => {

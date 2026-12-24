@@ -34,6 +34,14 @@ const app = createApp({
 const server = createServer(app);
 const realtime = attachSocketServer(server, { config, sessionService: services.sessionService, engine: services.engine, logger });
 services.realtime.disconnectSession = realtime.disconnectSession;
+services.realtime.isUserOnline = realtime.isUserOnline;
+
+// Frees the Hosting class of a host who has gone idle (no requests, no live connection).
+const HOST_SWEEP_MS = 60 * 1000;
+const hostSweep = setInterval(() => {
+  services.hostService.sweep().catch((err) => logger.error({ err }, 'Host idle check failed'));
+}, HOST_SWEEP_MS);
+hostSweep.unref();
 
 if (!services.google) {
   logger.warn('GOOGLE_CLIENT_ID is not set: sign-in is unavailable until Google OAuth is configured');
@@ -62,6 +70,7 @@ async function shutdown(signal) {
   logger.info({ signal }, 'Shutting down');
   setTimeout(() => process.exit(1), SHUTDOWN_TIMEOUT_MS).unref();
 
+  clearInterval(hostSweep);
   services.engine.stopAll();
   await realtime.close();
   await new Promise((resolve) => server.close(resolve));

@@ -13,13 +13,13 @@ import { config as baseConfig } from './integrationEnv.js';
  * The real app, Socket.IO server, PostgreSQL and Redis, listening on a random port.
  * Rows are tagged with a per-harness id and removed in `close()`; existing data is untouched.
  */
-export async function startHarness({ google = null, configOverrides = {} } = {}) {
+export async function startHarness({ google = null, configOverrides = {}, engineOptions = {}, hostOptions = {} } = {}) {
   const config = Object.freeze({ ...baseConfig, ...configOverrides });
   const logger = createLogger(config);
   const prisma = createPrismaClient(config);
   const redis = createRedisClient(config, logger);
   await redis.connect();
-  const services = createServices({ config, prisma, redis, logger, google });
+  const services = createServices({ config, prisma, redis, logger, google, engineOptions, hostOptions });
   const app = createApp({
     config,
     logger,
@@ -29,6 +29,7 @@ export async function startHarness({ google = null, configOverrides = {} } = {})
   const server = createServer(app);
   const realtime = attachSocketServer(server, { config, sessionService: services.sessionService, engine: services.engine, logger });
   services.realtime.disconnectSession = realtime.disconnectSession;
+  services.realtime.isUserOnline = realtime.isUserOnline;
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
 
@@ -108,13 +109,14 @@ export function connected(socket) {
 }
 
 /** A complete quiz body: `n` questions, the correct answer is always option index 1. */
-export function quizBody(n = 2, { title = 'Integration quiz', timeLimitSeconds = 20 } = {}) {
+export function quizBody(n = 2, { title = 'Integration quiz', timeLimitSeconds = 20, points = 10 } = {}) {
   return {
     title,
     description: 'Made by the test suite',
     questions: Array.from({ length: n }, (_, i) => ({
       text: `Question ${i + 1}?`,
       timeLimitSeconds,
+      points,
       options: [{ text: `Wrong ${i}` }, { text: `Right ${i}` }, { text: `Nope ${i}` }, { text: `Never ${i}` }],
       correctIndex: 1,
     })),

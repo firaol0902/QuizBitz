@@ -30,6 +30,7 @@ export function App() {
         <Route path="join" element={signedIn(<JoinPage />)} />
         <Route path="me/games" element={signedIn(<MyGamesPage />)} />
         <Route path="games/:gameId/results" element={signedIn(<GameResultsPage />)} />
+        {/* Only the holder of the Hosting class is an admin; the API enforces the same rule. */}
         <Route path="host" element={adminOnly(<HostDashboardPage />)} />
         <Route path="host/quizzes/new" element={adminOnly(<QuizBuilderPage key="new" />)} />
         <Route path="host/quizzes/:quizId" element={adminOnly(<QuizBuilderPage />)} />

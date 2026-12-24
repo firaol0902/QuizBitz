@@ -17,6 +17,12 @@ enum Role {
   admin
 }
 
+/// Only published quizzes can be played; drafts may be incomplete.
+enum QuizStatus {
+  draft
+  published
+}
+
 /// A game moves lobby -> in_progress -> finished, or to cancelled from lobby or in_progress.
 /// Transitions are enforced by the game service, not by clients.
 enum GameStatus {
@@ -31,7 +37,8 @@ enum GameStatus {
 model User {
   id          String    @id @default(uuid()) @db.Uuid
   /// Google's stable subject identifier: the account identity. Emails can change; this cannot.
-  /// Nullable only for development-login users, which never exist in production.
+  /// Null only for accounts created before Google became the only sign-in method; the first
+  /// Google sign-in with the same, Google-verified email links them (see user.service.js).
   googleSub   String?   @unique @db.VarChar(255)
   email       String    @db.VarChar(320)
   displayName String    @db.VarChar(100)
@@ -45,6 +52,7 @@ model User {
   quizzes     Quiz[]
   hostedGames Game[]
   gameSeats   GamePlayer[]
+  hostSlot    HostSlot?
 
   @@index([email])
 }
@@ -52,21 +60,24 @@ model User {
 /// One sign-in on one device. Its refresh tokens form a rotation family: revoking the
 /// session revokes the whole family.
 model Session {
-  id         String    @id @default(uuid()) @db.Uuid
-  userId     String    @db.Uuid
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @db.Uuid
   /// SHA-256 of the opaque session cookie value. The raw value is never stored, so a
   /// database leak does not yield usable sessions.
-  tokenHash  String    @unique @db.Char(64)
+  tokenHash       String    @unique @db.Char(64)
+  /// When the current access cookie stops being accepted; renewed by refresh-token rotation.
+  accessExpiresAt DateTime
   /// Absolute end of the session; refreshing never extends past it.
-  expiresAt  DateTime
-  revokedAt  DateTime?
-  userAgent  String?   @db.VarChar(512)
-  lastUsedAt DateTime  @default(now())
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  userAgent       String?   @db.VarChar(512)
+  lastUsedAt      DateTime  @default(now())
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   refreshTokens RefreshToken[]
+  hostSlot      HostSlot?
 
   @@index([userId])
   @@index([expiresAt])
@@ -96,22 +107,25 @@ model RefreshToken {
 // ---------------------------------------------------------------- quiz content
 
 model Quiz {
-  id          String   @id @default(uuid()) @db.Uuid
-  ownerId     String   @db.Uuid
-  title       String   @db.VarChar(120)
-  description String?  @db.VarChar(500)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id          String     @id @default(uuid()) @db.Uuid
+  ownerId     String     @db.Uuid
+  title       String     @db.VarChar(120)
+  description String?    @db.VarChar(500)
+  status      QuizStatus @default(draft)
+  /// Set instead of deleting a quiz that has game history, so results keep their questions.
+  archivedAt  DateTime?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
 
   /// Restrict: a user who owns quizzes cannot be deleted by accident.
   owner     User       @relation(fields: [ownerId], references: [id], onDelete: Restrict)
   questions Question[]
   games     Game[]
 
-  @@index([ownerId])
+  @@index([ownerId, archivedAt])
 }
 
-/// CHECK: position >= 0, timeLimitSeconds between 5 and 120, points between 0 and 10000.
+/// CHECK: position >= 0, timeLimitSeconds between 5 and 120, points between 1 and 100.
 model Question {
   id               String   @id @default(uuid()) @db.Uuid
   quizId           String   @db.Uuid
@@ -119,7 +133,8 @@ model Question {
   position         Int
   text             String   @db.VarChar(300)
   timeLimitSeconds Int      @default(20)
-  points           Int      @default(1000)
+  /// Set by the quiz author: what a correct answer earns. CHECK: 1–100.
+  points           Int      @default(10)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -130,7 +145,8 @@ model Question {
   @@unique([quizId, position])
 }
 
-/// CHECK: position >= 0.
+/// CHECK: position between 0 and 3, so with the unique position a question has at most four
+/// options; the quiz service requires exactly four.
 /// Partial unique index: at most one correct option per question. "At least one" is checked
 /// by the quiz service when a quiz is saved.
 model AnswerOption {
@@ -153,21 +169,19 @@ model AnswerOption {
 
 // ---------------------------------------------------------------- live games
 
-/// CHECK: joinCode is six digits; currentQuestionIndex >= 0.
+/// CHECK: joinCode is six digits.
 /// Partial unique index: a join code is unique among lobby and in_progress games only, so
 /// codes can be reused once a game is over.
 model Game {
-  id                   String     @id @default(uuid()) @db.Uuid
-  quizId               String     @db.Uuid
-  hostId               String     @db.Uuid
-  joinCode             String     @db.Char(6)
-  status               GameStatus @default(lobby)
-  /// Index into the quiz's questions; null while in the lobby.
-  currentQuestionIndex Int?
-  startedAt            DateTime?
-  endedAt              DateTime?
-  createdAt            DateTime   @default(now())
-  updatedAt            DateTime   @updatedAt
+  id        String     @id @default(uuid()) @db.Uuid
+  quizId    String     @db.Uuid
+  hostId    String     @db.Uuid
+  joinCode  String     @db.Char(6)
+  status    GameStatus @default(lobby)
+  startedAt DateTime?
+  endedAt   DateTime?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
 
   /// Restrict: played games are history and keep their quiz and host.
   quiz    Quiz         @relation(fields: [quizId], references: [id], onDelete: Restrict)
@@ -204,22 +218,25 @@ model GamePlayer {
   @@index([userId])
 }
 
-/// CHECK: pointsAwarded >= 0, responseTimeMs >= 0.
+/// CHECK: pointsAwarded between -10 and 10000 (older games scored up to 1000), responseTimeMs >= 0.
 model PlayerAnswer {
   id             String   @id @default(uuid()) @db.Uuid
   gamePlayerId   String   @db.Uuid
   questionId     String   @db.Uuid
-  answerOptionId String   @db.Uuid
+  /// Null when the player's time ran out without an answer.
+  answerOptionId String?  @db.Uuid
   isCorrect      Boolean
+  /// The change actually applied to the score: the question's points when correct; -10 when
+  /// wrong or timed out, or less if the score was below 10 (totals never go below 0).
   pointsAwarded  Int
   /// Milliseconds from the question opening (server clock) to the answer arriving.
   responseTimeMs Int
   answeredAt     DateTime @default(now())
 
-  gamePlayer   GamePlayer   @relation(fields: [gamePlayerId], references: [id], onDelete: Cascade)
-  question     Question     @relation(fields: [questionId], references: [id], onDelete: Restrict)
+  gamePlayer   GamePlayer    @relation(fields: [gamePlayerId], references: [id], onDelete: Cascade)
+  question     Question      @relation(fields: [questionId], references: [id], onDelete: Restrict)
   /// Composite key: the chosen option must belong to the answered question.
-  answerOption AnswerOption @relation(fields: [answerOptionId, questionId], references: [id, questionId], onDelete: Restrict)
+  answerOption AnswerOption? @relation(fields: [answerOptionId, questionId], references: [id, questionId], onDelete: Restrict)
 
   /// A player answers each question once. The database rejects duplicates even under races.
   @@unique([gamePlayerId, questionId])
@@ -246,4 +263,19 @@ model GameResult {
   /// One result per player. gamePlayerId alone determines gameId, so this is per-player.
   @@unique([gamePlayerId, gameId])
   @@index([gameId, rank])
+}
+
+/// The one Hosting class. At most one row can exist (CHECK id = 1), so at most one user hosts at a
+/// time; that user is the only `admin` while they hold it. Freed when the session that took it
+/// signs out or is revoked, or after HOST_IDLE_MS without requests or live connections.
+model HostSlot {
+  id         Int      @id @default(1)
+  userId     String   @unique @db.Uuid
+  /// The sign-in that took the slot; signing that session out frees it.
+  sessionId  String   @unique @db.Uuid
+  claimedAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 }

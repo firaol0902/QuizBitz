@@ -22,7 +22,7 @@ export type CacheStats =
       hits: number;
       misses: number;
       ttlSeconds: number;
-      entries: { key: string; ttlSeconds: number }[];
+      entries: { key: string; gameId: string; ttlSeconds: number }[];
     };
 
 export interface UserSession {

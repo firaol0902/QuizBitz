@@ -1,6 +1,7 @@
 import { fireEvent, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ADMIN, PLAYER, authService, quizService, gameService, resetDoubles, signInAs } from './test/doubles';
+import { ApiError } from './lib/apiClient';
 import { renderApp } from './test/renderApp';
 
 vi.mock('./services', async () => (await import('./test/doubles')).servicesModule);
@@ -20,92 +21,116 @@ describe('route protection', () => {
     expect(await screen.findByRole('heading', { name: 'Sign in to play' })).toBeInTheDocument();
   });
 
-  it.each(['/host', '/admin/users'])('tells players that %s is for admins', async (path) => {
+  it.each(['/host', '/host/quizzes/new', '/admin', '/admin/users'])('tells everyone but the host that %s is for the host', async (path) => {
     await signInAs(PLAYER);
     renderApp(path);
-    expect(await screen.findByRole('heading', { name: 'Admins only' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'For the host only' })).toBeInTheDocument();
     expect(quizService.list).not.toHaveBeenCalled();
   });
 
-  it('shows hosting to admins', async () => {
+  it('shows hosting to the host (the admin)', async () => {
     await signInAs(ADMIN);
     renderApp('/host');
     expect(await screen.findByRole('heading', { name: 'Your quizzes' })).toBeInTheDocument();
   });
 
-  it('shows host and admin links only to admins', async () => {
+  it('shows the Host and Admin links only to the host', async () => {
     await signInAs(PLAYER);
     renderApp('/');
     expect(await screen.findByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Host' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Admin' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'My games' })).toBeInTheDocument();
   });
 });
 
-describe('login', () => {
-  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-
-  it('signs in with email and password and returns to the page that asked', async () => {
-    await signInAs(null);
-    authService.login.mockImplementation(async () => {
-      await signInAs(PLAYER);
-      return PLAYER;
+describe('Hosting class and Class room', () => {
+  it('lets the first user take a free Hosting class, then opens the host pages', async () => {
+    await signInAs(PLAYER);
+    gameService.claimHost.mockImplementation(async () => {
+      // The server has made this user the admin; the next /auth/me says so.
+      authService.me.mockResolvedValue({ ...PLAYER, role: 'admin' });
+      return { taken: true, hostName: PLAYER.displayName, isMe: true };
     });
-    renderApp('/login?returnTo=/me/games');
-    type('Email', 'ada@example.com');
-    type('Password', 'correct horse battery');
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    await vi.waitFor(() => expect(authService.login).toHaveBeenCalledWith('ada@example.com', 'correct horse battery'));
-    expect(await screen.findByRole('heading', { name: 'My games' })).toBeInTheDocument();
+    renderApp('/');
+    const take = await screen.findByRole('button', { name: 'Take the Hosting class' });
+    // Enabled once the server has said the Hosting class is free.
+    await vi.waitFor(() => expect(take).toBeEnabled());
+    fireEvent.click(take);
+    expect(await screen.findByRole('heading', { name: 'Your quizzes' })).toBeInTheDocument();
+    expect(gameService.claimHost).toHaveBeenCalledOnce();
   });
 
-  it('shows the server’s answer for wrong credentials', async () => {
-    await signInAs(null);
-    const { ApiError } = await import('./lib/apiClient');
-    authService.login.mockRejectedValue(new ApiError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect'));
-    renderApp('/login');
-    type('Email', 'ada@example.com');
-    type('Password', 'wrong');
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Email or password is incorrect');
+  it('shows the Hosting class as in use when someone else holds it, leaving only the Class room', async () => {
+    await signInAs(PLAYER);
+    gameService.hostStatus.mockResolvedValue({ taken: true, hostName: 'Hana Host', isMe: false });
+    renderApp('/');
+    expect(await screen.findByRole('button', { name: 'Hosting class in use' })).toBeDisabled();
+    expect(screen.getByText('Hana Host')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Enter the Class room' })).toHaveAttribute('href', '/join');
   });
 
-  it('creates an account, checking the password length first', async () => {
-    await signInAs(null);
-    authService.register.mockResolvedValue(PLAYER);
-    renderApp('/login');
-    fireEvent.click(screen.getByRole('button', { name: 'Create an account' }));
-    type('Name', 'Ada');
-    type('Email', 'ada@example.com');
-    type('Password', 'short');
-    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
-    expect(screen.getByText('Use at least 10 characters')).toBeInTheDocument();
-    expect(authService.register).not.toHaveBeenCalled();
-    type('Password', 'correct horse battery');
-    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
-    await vi.waitFor(() => expect(authService.register).toHaveBeenCalledWith('Ada', 'ada@example.com', 'correct horse battery'));
+  it('shows why taking the Hosting class was refused', async () => {
+    await signInAs(PLAYER);
+    gameService.claimHost.mockRejectedValue(new ApiError(409, 'HOST_TAKEN', 'Someone else is hosting right now'));
+    renderApp('/');
+    const take = await screen.findByRole('button', { name: 'Take the Hosting class' });
+    // Enabled once the server has said the Hosting class is free.
+    await vi.waitFor(() => expect(take).toBeEnabled());
+    fireEvent.click(take);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Someone else is hosting right now');
   });
 
-  it('offers Google only when the server has it configured, and never a demo login', async () => {
+  it('sends the host to their Hosting class, and keeps them out of the Class room', async () => {
+    await signInAs(ADMIN);
+    gameService.hostStatus.mockResolvedValue({ taken: true, hostName: ADMIN.displayName, isMe: true });
+    renderApp('/');
+    expect(await screen.findByRole('link', { name: 'Open Hosting class' })).toHaveAttribute('href', '/host');
+    expect(screen.getByRole('button', { name: 'Enter the Class room' })).toBeDisabled();
+  });
+});
+
+describe('login', () => {
+  it('offers only Google sign-in, never a password form or a demo login', async () => {
     await signInAs(null);
     renderApp('/login');
-    await screen.findByRole('button', { name: 'Sign in' });
-    expect(screen.queryByRole('button', { name: 'Continue with Google' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeEnabled();
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/demo/i)).not.toBeInTheDocument();
   });
 
   it('starts Google sign-in, never returning off-site', async () => {
     await signInAs(null);
-    authService.getProviders.mockResolvedValue({ google: true, password: true });
     renderApp('/login?returnTo=//evil.test');
     (await screen.findByRole('button', { name: 'Continue with Google' })).click();
     expect(authService.startGoogleLogin).toHaveBeenCalledWith('/');
+  });
+
+  it('keeps a same-site return path', async () => {
+    await signInAs(null);
+    renderApp('/login?returnTo=/me/games');
+    (await screen.findByRole('button', { name: 'Continue with Google' })).click();
+    expect(authService.startGoogleLogin).toHaveBeenCalledWith('/me/games');
+  });
+
+  it('says clearly when Google sign-in is not configured', async () => {
+    await signInAs(null);
+    authService.getProviders.mockResolvedValue({ google: false });
+    renderApp('/login');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Google sign-in is not configured');
+    expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeDisabled();
   });
 
   it('explains a cancelled Google sign-in', async () => {
     await signInAs(null);
     renderApp('/login?error=cancelled');
     expect(await screen.findByRole('alert')).toHaveTextContent('Sign-in was cancelled');
+  });
+
+  it('sends a signed-in user straight on', async () => {
+    await signInAs(PLAYER);
+    renderApp('/login?returnTo=/me/games');
+    expect(await screen.findByRole('heading', { name: 'My games' })).toBeInTheDocument();
   });
 });
 

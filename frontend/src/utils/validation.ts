@@ -1,4 +1,5 @@
-import type { QuizDraft } from '../types/quiz';
+import { POINTS } from '../pages/host/quizDraft';
+import type { QuizDraft, QuizQuestion } from '../types/quiz';
 
 export const GAME_CODE_LENGTH = 6;
 export const LIMITS = { nickname: 20, title: 80, description: 160, question: 160, option: 75 };
@@ -16,9 +17,22 @@ export function validateNickname(nickname: string): string | undefined {
   return undefined;
 }
 
-/** A draft only needs a title; everything else may be unfinished. */
+const pointsError = (question: QuizQuestion) =>
+  Number.isInteger(question.points) && question.points >= POINTS.min && question.points <= POINTS.max
+    ? undefined
+    : `Use a whole number from ${POINTS.min} to ${POINTS.max}`;
+
+/**
+ * A draft only needs a title; everything else may be unfinished. Points must still be valid,
+ * because the server checks them on every save.
+ */
 export function validateDraft(draft: QuizDraft): Record<string, string> {
-  return draft.title.trim() ? {} : { title: 'Give the quiz a title' };
+  const errors: Record<string, string> = draft.title.trim() ? {} : { title: 'Give the quiz a title' };
+  for (const question of draft.questions) {
+    const points = pointsError(question);
+    if (points) errors[`${question.id}:points`] = points;
+  }
+  return errors;
 }
 
 /**
@@ -42,6 +56,8 @@ export function validateQuiz(draft: QuizDraft): Record<string, string> {
     if (!question.options.some((option) => option.id === question.correctOptionId)) {
       errors[`${question.id}:correct`] = 'Mark the correct answer';
     }
+    const points = pointsError(question);
+    if (points) errors[`${question.id}:points`] = points;
   }
   return errors;
 }
@@ -62,6 +78,7 @@ export function mapServerProblems(draft: QuizDraft, problems: { path?: string; m
       const option = question.options[Number(optionIndex)];
       if (option) errors[option.id] = message;
     } else if (field === 'correctIndex') errors[`${question.id}:correct`] = message;
+    else if (field === 'points') errors[`${question.id}:points`] = message;
     else errors[question.id] = message;
   }
   return errors;

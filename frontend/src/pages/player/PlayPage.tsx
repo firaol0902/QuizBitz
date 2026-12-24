@@ -7,7 +7,7 @@ import { useGameSession } from '../../hooks/useGameSession';
 import { gameService } from '../../services';
 import type { GameSession } from '../../services/contracts';
 import { PlayerQuestion } from './PlayerQuestion';
-import { PlayerCancelled, PlayerLobby, PlayerPodium, PlayerReveal, PlayerStandings } from './PlayerScreens';
+import { PlayerCancelled, PlayerFeedback, PlayerFinished, PlayerLobby, PlayerPodium } from './PlayerScreens';
 
 export function PlayPage() {
   const { gameId = '' } = useParams();
@@ -37,10 +37,13 @@ function PlayerScreen({ session }: { session: GameSession }) {
     case 'question':
       // The key resets the submission state for every question.
       return <PlayerQuestion key={state.question.id} state={state} onAnswer={session.submitAnswer} />;
-    case 'reveal':
-      return <PlayerReveal state={state} />;
-    case 'leaderboard':
-      return <PlayerStandings state={state} />;
+    case 'feedback':
+      return <PlayerFeedback state={state} />;
+    case 'finished':
+      return <PlayerFinished state={state} />;
+    case 'running':
+      // Only the host is sent this phase.
+      return null;
     case 'podium':
       return <PlayerPodium state={state} />;
     case 'cancelled':

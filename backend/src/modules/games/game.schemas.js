@@ -13,4 +13,5 @@ export const joinGameSchema = z.object({
 
 // Socket payloads are validated exactly like HTTP bodies.
 export const watchEventSchema = z.object({ gameId: z.uuid() });
-export const answerEventSchema = z.object({ gameId: z.uuid(), optionId: z.uuid() });
+// questionId names the question being answered, so a late answer can't land on the next one.
+export const answerEventSchema = z.object({ gameId: z.uuid(), questionId: z.uuid(), optionId: z.uuid() });

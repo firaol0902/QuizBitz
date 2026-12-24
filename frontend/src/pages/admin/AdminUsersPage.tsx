@@ -1,27 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useCurrentUser } from '../../auth/AuthContext';
 import { PageHeader } from '../../components/layout/PageHeader';
-import { Button } from '../../components/ui/Button';
-import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { ErrorMessage, LoadingIndicator } from '../../components/ui/Feedback';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { TextField } from '../../components/ui/TextField';
 import { useAsync } from '../../hooks/useAsync';
 import { errorMessage } from '../../lib/apiClient';
 import { adminService } from '../../services';
-import type { ManagedUser, Role } from '../../types/admin';
+import type { Role } from '../../types/admin';
 import { formatDateTime } from '../../utils/format';
 import { Table } from './Table';
 
 const SEARCH_DELAY_MS = 300;
 
 export function AdminUsersPage() {
-  const me = useCurrentUser();
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [role, setRole] = useState<Role | ''>('');
-  const [changing, setChanging] = useState<ManagedUser | null>(null);
-  const nextRole: Role = changing?.role === 'admin' ? 'user' : 'admin';
 
   // Wait for a pause in typing instead of querying on every keystroke.
   useEffect(() => {
@@ -34,7 +28,10 @@ export function AdminUsersPage() {
 
   return (
     <>
-      <PageHeader title="Users" description="Admins can host quizzes and manage other people." />
+      <PageHeader
+        title="Users"
+        description="Roles are not changed here: the admin is whoever holds the Hosting class, until they sign out."
+      />
       <div className="flex flex-wrap items-end gap-4">
         <div className="min-w-60 flex-1">
           <TextField
@@ -69,7 +66,7 @@ export function AdminUsersPage() {
           <p className="text-sm text-muted">
             Showing {state.data.items.length} of {state.data.total}
           </p>
-          <Table label="Users" columns={['Name', 'Email', 'Role', 'Last sign-in', 'Sessions', 'Actions']}>
+          <Table label="Users" columns={['Name', 'Email', 'Role', 'Last sign-in', 'Sessions']}>
             {state.data.items.map((user) => (
               <tr key={user.id}>
                 <td className="font-bold wrap-anywhere">{user.displayName}</td>
@@ -79,34 +76,10 @@ export function AdminUsersPage() {
                 </td>
                 <td>{user.lastLoginAt ? formatDateTime(user.lastLoginAt) : 'Never'}</td>
                 <td>{user.activeSessions}</td>
-                <td>
-                  {user.id === me?.id ? (
-                    <StatusBadge tone="success">You</StatusBadge>
-                  ) : (
-                    <Button variant="secondary" aria-label={`Change role of ${user.displayName}`} onClick={() => setChanging(user)}>
-                      {user.role === 'admin' ? 'Make user' : 'Make admin'}
-                    </Button>
-                  )}
-                </td>
               </tr>
             ))}
           </Table>
         </>
-      )}
-      {changing && (
-        <ConfirmDialog
-          title="Change role?"
-          confirmLabel={`Make ${nextRole}`}
-          onClose={() => setChanging(null)}
-          onConfirm={async () => {
-            await adminService.setRole(changing.id, nextRole);
-            reload();
-          }}
-        >
-          {nextRole === 'admin'
-            ? `${changing.displayName} will be able to host quizzes and manage users.`
-            : `${changing.displayName} will lose access to hosting and this panel.`}
-        </ConfirmDialog>
       )}
     </>
   );

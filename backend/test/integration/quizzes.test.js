@@ -27,7 +27,7 @@ describe('access control', () => {
     await request(h.app).get('/api/quizzes').expect(401);
   });
 
-  it('is for hosts (admins) only', async () => {
+  it('is for the host (the admin) only', async () => {
     const res = await api(player).get('/api/quizzes').expect(403);
     expect(res.body.error.code).toBe('FORBIDDEN');
     await api(player).post('/api/quizzes', quizBody()).expect(403);
@@ -82,10 +82,27 @@ describe('authoring', () => {
     ['five options', (b) => ({ ...b, questions: [{ ...b.questions[0], options: [...b.questions[0].options, { text: 'e' }] }] })],
     ['a correct index out of range', (b) => ({ ...b, questions: [{ ...b.questions[0], correctIndex: 4 }] })],
     ['an unsupported duration', (b) => ({ ...b, questions: [{ ...b.questions[0], timeLimitSeconds: 7 }] })],
+    ['0 points', (b) => ({ ...b, questions: [{ ...b.questions[0], points: 0 }] })],
+    ['more than 100 points', (b) => ({ ...b, questions: [{ ...b.questions[0], points: 101 }] })],
+    ['fractional points', (b) => ({ ...b, questions: [{ ...b.questions[0], points: 2.5 }] })],
     ['a missing title', (b) => ({ ...b, title: '   ' })],
   ])('rejects %s', async (_, mutate) => {
     const res = await api(host).post('/api/quizzes', mutate(quizBody(1))).expect(400);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('stores the points the author sets per question, 10 when none is given', async () => {
+    const body = quizBody(3);
+    body.questions[0].points = 1;
+    body.questions[1].points = 100;
+    delete body.questions[2].points;
+    const created = (await api(host).post('/api/quizzes', body).expect(201)).body.data;
+    expect(created.questions.map((q) => q.points)).toEqual([1, 100, 10]);
+
+    const edited = { ...body, questions: created.questions.map((q, i) => ({ ...body.questions[i], id: q.id, points: 25 + i })) };
+    const updated = (await api(host).put(`/api/quizzes/${created.id}`, edited).expect(200)).body.data;
+    expect(updated.questions.map((q) => q.points)).toEqual([25, 26, 27]);
+    expect((await api(host).get(`/api/quizzes/${created.id}`).expect(200)).body.data.questions.map((q) => q.points)).toEqual([25, 26, 27]);
   });
 
   it('ignores fields a client must not set', async () => {

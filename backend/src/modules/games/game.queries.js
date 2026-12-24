@@ -69,10 +69,40 @@ export function createGameQueries({ prisma }) {
       if (game.status !== 'finished') {
         throw new AppError(409, 'GAME_NOT_FINISHED', 'Results are available once the game has finished');
       }
-      const [results, questionCount] = await Promise.all([
+      const [results, questions, answers] = await Promise.all([
         prisma.gameResult.findMany({ where: { gameId }, orderBy: [{ rank: 'asc' }], include: { gamePlayer: { select: { nickname: true } } } }),
-        prisma.question.count({ where: { quiz: { games: { some: { id: gameId } } } } }),
+        prisma.question.findMany({
+          where: { quiz: { games: { some: { id: gameId } } } },
+          orderBy: { position: 'asc' },
+          select: { id: true, text: true, points: true, answerOptions: { orderBy: { position: 'asc' }, select: { id: true, text: true, isCorrect: true } } },
+        }),
+        prisma.playerAnswer.findMany({
+          where: { gamePlayer: { gameId } },
+          select: { gamePlayerId: true, questionId: true, answerOptionId: true, isCorrect: true, pointsAwarded: true },
+        }),
       ]);
+      // The correct answers are revealed here, and only once the game has finished (checked above).
+      const review = questions.map((question, i) => {
+        const forQuestion = answers.filter((a) => a.questionId === question.id);
+        const mine = playerId ? forQuestion.find((a) => a.gamePlayerId === playerId) : undefined;
+        return {
+          id: question.id,
+          number: i + 1,
+          text: question.text,
+          points: question.points,
+          correctOptionId: question.answerOptions.find((o) => o.isCorrect)?.id ?? null,
+          options: question.answerOptions.map((o) => ({
+            id: o.id,
+            text: o.text,
+            chosenCount: forQuestion.filter((a) => a.answerOptionId === o.id).length,
+          })),
+          timedOutCount: forQuestion.filter((a) => a.answerOptionId === null).length,
+          // For a player: what they chose (null when time ran out) and the points it changed.
+          // Absent when they never reached the question (the host ended the game first).
+          mine: mine ? { optionId: mine.answerOptionId, isCorrect: mine.isCorrect, pointsAwarded: mine.pointsAwarded } : null,
+        };
+      });
+      const questionCount = questions.length;
       return {
         game: {
           id: game.id,
@@ -91,6 +121,7 @@ export function createGameQueries({ prisma }) {
           correctCount: r.correctCount,
           isMe: r.gamePlayerId === playerId,
         })),
+        questions: review,
       };
     },
 

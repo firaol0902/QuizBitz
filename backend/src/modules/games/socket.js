@@ -81,8 +81,10 @@ export function attachSocketServer(httpServer, { config, sessionService, engine,
       });
 
     handle('game:watch', watchEventSchema, ({ gameId }) => engine.watch(socket, gameId));
-    handle('game:answer', answerEventSchema, ({ gameId, optionId }) => engine.answer(socket.data.user, gameId, optionId));
-    handle('host:advance', watchEventSchema, ({ gameId }) => engine.advance(socket.data.user, gameId));
+    handle('game:answer', answerEventSchema, ({ gameId, questionId, optionId }) =>
+      engine.answer(socket.data.user, gameId, questionId, optionId),
+    );
+    handle('host:start', watchEventSchema, ({ gameId }) => engine.start(socket.data.user, gameId));
     handle('host:end', watchEventSchema, ({ gameId }) => engine.end(socket.data.user, gameId));
 
     socket.on('disconnect', () => engine.socketDisconnected(socket));
@@ -90,6 +92,11 @@ export function attachSocketServer(httpServer, { config, sessionService, engine,
 
   return {
     io,
+    /** Whether this user has any live connection; a connected host is never idle. */
+    isUserOnline(userId) {
+      for (const socket of io.of('/').sockets.values()) if (socket.data.user?.id === userId) return true;
+      return false;
+    },
     /** Ends live connections of a revoked session, so revocation takes effect immediately. */
     disconnectSession(sessionId) {
       io.in(sessionRoom(sessionId)).disconnectSockets(true);

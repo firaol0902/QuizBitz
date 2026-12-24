@@ -78,16 +78,6 @@ export function createAdminService({ prisma, leaderboard, now = () => new Date()
       };
     },
 
-    /** Admins cannot change their own role, so the last admin can never lock everyone out. */
-    async setRole(actor, userId, role) {
-      if (actor.id === userId) {
-        throw new AppError(403, 'CANNOT_CHANGE_OWN_ROLE', 'You cannot change your own role');
-      }
-      const updated = await prisma.user.updateMany({ where: { id: userId }, data: { role } });
-      if (updated.count === 0) throw new AppError(404, 'USER_NOT_FOUND', 'User not found');
-      return { id: userId, role };
-    },
-
     async listSessions({ userId, currentSessionId }) {
       const sessions = await prisma.session.findMany({
         where: { ...activeSession(), ...(userId ? { userId } : {}) },
@@ -124,5 +114,12 @@ export function createAdminService({ prisma, leaderboard, now = () => new Date()
     },
 
     cacheStats: () => leaderboard.stats(),
+
+    /** Evicts one cached leaderboard so the next read is a real MISS. */
+    async evictLeaderboard(gameId) {
+      if (!(await leaderboard.invalidate(gameId))) {
+        throw new AppError(503, 'CACHE_UNAVAILABLE', 'Redis is unavailable, so nothing can be evicted');
+      }
+    },
   };
 }

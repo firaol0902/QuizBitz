@@ -27,15 +27,7 @@ export function createAdminRouter({ adminService, sessionService, onSessionRevok
     sendData(res, await adminService.listUsers(req.valid.query)),
   );
 
-  router.patch(
-    '/users/:userId/role',
-    validate({ params: z.object({ userId: z.uuid() }), body: z.object({ role }) }),
-    async (req, res) => {
-      const result = await adminService.setRole(req.auth.user, req.valid.params.userId, req.valid.body.role);
-      req.log.info({ actorId: req.auth.user.id, userId: result.id, role: result.role }, 'Role changed');
-      sendData(res, result);
-    },
-  );
+  // There is no role-change route: the admin is whoever holds the Hosting class.
 
   router.get('/sessions', validate({ query: z.object({ userId: z.uuid().optional() }) }), async (req, res) =>
     sendData(res, await adminService.listSessions({ userId: req.valid.query.userId, currentSessionId: req.auth.sessionId })),
@@ -45,12 +37,18 @@ export function createAdminRouter({ adminService, sessionService, onSessionRevok
     const { sessionId } = req.valid.params;
     await adminService.assertRevocable(sessionId, req.auth.sessionId);
     await sessionService.revoke(sessionId);
-    onSessionRevoked?.(sessionId);
+    await onSessionRevoked?.(sessionId);
     req.log.info({ actorId: req.auth.user.id, sessionId }, 'Session revoked by admin');
     res.status(204).end();
   });
 
   router.get('/cache', async (req, res) => sendData(res, await adminService.cacheStats()));
+
+  router.delete('/cache/leaderboards/:gameId', validate({ params: z.object({ gameId: z.uuid() }) }), async (req, res) => {
+    await adminService.evictLeaderboard(req.valid.params.gameId);
+    req.log.info({ actorId: req.auth.user.id, gameId: req.valid.params.gameId }, 'Leaderboard evicted from cache');
+    res.status(204).end();
+  });
 
   return router;
 }

@@ -92,14 +92,6 @@ describe('loadConfig', () => {
     expect(() => loadConfig(withoutGoogle)).toThrow(/GOOGLE_CLIENT_ID: is required in production/);
   });
 
-  it('normalises ADMIN_EMAILS and rejects invalid entries', () => {
-    expect(loadConfig({ ...valid, ADMIN_EMAILS: ' Host@Example.com , b@example.com,' }).adminEmails).toEqual([
-      'host@example.com',
-      'b@example.com',
-    ]);
-    expect(loadConfig(valid).adminEmails).toEqual([]);
-    expect(() => loadConfig({ ...valid, ADMIN_EMAILS: 'not-an-email' })).toThrow(/ADMIN_EMAILS/);
-  });
 
   it('rejects an unknown NODE_ENV', () => {
     expect(() => loadConfig({ ...valid, NODE_ENV: 'staging' })).toThrow(/NODE_ENV/);

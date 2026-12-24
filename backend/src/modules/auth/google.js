@@ -99,6 +99,8 @@ export function createGoogleClient({ clientId, clientSecret, redirectUri, fetchI
       return {
         sub: payload.sub,
         email: payload.email,
+        // Checked just above; carried along so account linking can insist on it too.
+        emailVerified: true,
         name: typeof payload.name === 'string' ? payload.name : null,
         picture: typeof payload.picture === 'string' ? payload.picture : null,
       };

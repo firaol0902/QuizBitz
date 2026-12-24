@@ -22,10 +22,10 @@ export function RequireAuth({ role, children }: { role?: Role; children: ReactNo
     return (
       <Card className="mx-auto max-w-lg text-center">
         <title>Not allowed · QuizBlitz</title>
-        <h1 className="text-3xl font-black">Admins only</h1>
+        <h1 className="text-3xl font-black">For the host only</h1>
         <p className="mt-2 text-muted">
-          You are signed in as {state.user.displayName}. Hosting quizzes and the admin panel need an admin
-          account; an existing admin can grant it.
+          You are signed in as {state.user.displayName}. Only the person holding the Hosting class can
+          open this page. Take it from the home page when it is free, or join a game in the Class room.
         </p>
       </Card>
     );

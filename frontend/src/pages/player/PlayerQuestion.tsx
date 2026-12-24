@@ -7,21 +7,22 @@ import { formatNumber } from '../../utils/format';
 
 interface PlayerQuestionProps {
   state: StateOf<'question'>;
-  onAnswer: (optionId: string) => Promise<void>;
+  onAnswer: (questionId: string, optionId: string) => Promise<void>;
 }
 
 /** Fills exactly one viewport height so nothing scrolls while the clock is running. */
 export function PlayerQuestion({ state, onAnswer }: PlayerQuestionProps) {
-  const { question, myAnswerId, myScore } = state;
+  const { question, submitted, myScore } = state;
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
-  const chosenId = myAnswerId ?? pendingId;
+  // After a reload mid-scoring the server says "submitted" without saying which option it was.
+  const chosenId = pendingId ?? (submitted ? 'submitted' : null);
 
   async function choose(optionId: string) {
     setPendingId(optionId);
     setFailed(null);
     try {
-      await onAnswer(optionId);
+      await onAnswer(question.id, optionId);
     } catch (error) {
       // e.g. "This question is no longer open" when the answer arrived after the deadline.
       setPendingId(null);
@@ -36,7 +37,7 @@ export function PlayerQuestion({ state, onAnswer }: PlayerQuestionProps) {
 
   let message = 'Pick your answer';
   if (failed) message = failed;
-  else if (myAnswerId) message = 'Answer locked in. Good luck!';
+  else if (submitted) message = 'Answer locked in…';
   else if (pendingId) message = 'Sending…';
 
   return (
@@ -49,6 +50,9 @@ export function PlayerQuestion({ state, onAnswer }: PlayerQuestionProps) {
         <CountdownTimer endsAt={question.endsAt} durationSeconds={question.durationSeconds} />
         <span className="tabular-nums">{formatNumber(myScore)} pts</span>
       </div>
+      <p className="text-center text-sm font-bold text-sun">
+        Worth {formatNumber(question.points)} {question.points === 1 ? 'point' : 'points'}
+      </p>
       <h1 className="text-center text-xl leading-tight font-black wrap-anywhere sm:text-3xl short:text-lg short:leading-tight">
         {question.text}
       </h1>

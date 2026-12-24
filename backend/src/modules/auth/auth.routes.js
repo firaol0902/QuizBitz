@@ -1,7 +1,4 @@
 import { Router } from 'express';
-import { z } from 'zod';
-import { createAttemptLimiter } from '../../lib/attemptLimiter.js';
-import { validate } from '../../middleware/validate.js';
 import { AppError } from '../../lib/errors.js';
 import { sendData } from '../../lib/http.js';
 import { randomToken, safeEqual, signPayload, verifyPayload } from '../../lib/tokens.js';
@@ -27,30 +24,13 @@ export function safeReturnTo(value) {
   return value;
 }
 
-const email = z.string().trim().toLowerCase().max(320).pipe(z.email('Enter a valid email address'));
-// 10+ characters; the upper bound keeps hashing cost bounded.
-const newPassword = z.string().min(10, 'Use at least 10 characters').max(128, 'Use 128 characters or fewer');
-export const registerSchema = z
-  .object({
-    displayName: z.string().trim().min(1, 'Enter your name').max(100),
-    email,
-    password: newPassword,
-  })
-  .refine((body) => body.password.toLowerCase() !== body.email, { path: ['password'], message: 'Do not use your email as the password' });
-export const loginSchema = z.object({ email, password: z.string().min(1, 'Enter your password').max(128) });
-
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-
 /**
  * @param {object} deps
  * @param {ReturnType<import('./google.js').createGoogleClient> | null} deps.google null when not configured
  */
-export function createAuthRouter({ config, google, sessionService, userService, passwordService, onSessionRevoked }) {
+export function createAuthRouter({ config, google, sessionService, userService, onSessionRevoked }) {
   const router = Router();
   const options = cookieOptions(config);
-  // Slows password guessing: per account, and per client address across accounts.
-  const perAccount = createAttemptLimiter({ maxFailures: 5, windowMs: LOGIN_WINDOW_MS });
-  const perClient = createAttemptLimiter({ maxFailures: 20, windowMs: LOGIN_WINDOW_MS });
 
   async function startSession(req, res, user) {
     const session = await sessionService.createSession(user.id, req.get('User-Agent'));
@@ -66,37 +46,7 @@ export function createAuthRouter({ config, google, sessionService, userService, 
     next();
   });
 
-  router.get('/providers', (req, res) => sendData(res, { google: google !== null, password: true }));
-
-  router.post('/register', validate({ body: registerSchema }), async (req, res) => {
-    const user = await passwordService.register(req.valid.body);
-    await startSession(req, res, user);
-    req.log.info({ userId: user.id }, 'Account registered');
-    sendData(res, toPublicUser(user), 201);
-  });
-
-  router.post('/password-login', validate({ body: loginSchema }), async (req, res) => {
-    const accountKey = req.valid.body.email;
-    const clientKey = req.ip;
-    if (perAccount.isBlocked(accountKey) || perClient.isBlocked(clientKey)) {
-      throw new AppError(429, 'TOO_MANY_ATTEMPTS', 'Too many failed sign-in attempts. Wait 15 minutes and try again.');
-    }
-    let user;
-    try {
-      user = await passwordService.authenticate(req.valid.body);
-    } catch (err) {
-      if (err instanceof AppError && err.code === 'INVALID_CREDENTIALS') {
-        perAccount.recordFailure(accountKey);
-        perClient.recordFailure(clientKey);
-        req.log.warn('Password sign-in failed');
-      }
-      throw err;
-    }
-    perAccount.reset(accountKey);
-    await startSession(req, res, user);
-    req.log.info({ userId: user.id }, 'User signed in with password');
-    sendData(res, toPublicUser(user));
-  });
+  router.get('/providers', (req, res) => sendData(res, { google: google !== null }));
 
   // Starts the authorization code flow. state, nonce and the PKCE verifier live in a signed,
   // HttpOnly, short-lived cookie bound to this browser, so a callback can't be replayed elsewhere.
@@ -157,7 +107,7 @@ export function createAuthRouter({ config, google, sessionService, userService, 
       clearSessionCookies(res, config);
       if (result.status === 'reused') {
         req.log.warn({ sessionId: result.sessionId }, 'Refresh token reuse detected; session revoked');
-        onSessionRevoked?.(result.sessionId);
+        await onSessionRevoked?.(result.sessionId);
       }
       throw new AppError(401, 'REFRESH_FAILED', 'Your session has ended. Please sign in again.');
     }
@@ -170,7 +120,8 @@ export function createAuthRouter({ config, google, sessionService, userService, 
       req.auth?.sessionId ?? (await sessionService.sessionIdForRefreshToken(req.cookies?.[COOKIES.refresh]));
     if (sessionId) {
       await sessionService.revoke(sessionId);
-      onSessionRevoked?.(sessionId);
+      // Frees the Hosting class too, when this sign-in held it.
+      await onSessionRevoked?.(sessionId);
     }
     clearSessionCookies(res, config);
     res.status(204).end();

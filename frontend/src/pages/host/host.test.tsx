@@ -126,13 +126,26 @@ describe('quiz builder', () => {
     ['1', '2', '3', '4'].forEach((value, i) => type(`Answer ${i + 1}`, value));
     fireEvent.click(screen.getByRole('radio', { name: 'Answer 2 is correct' }));
     fireEvent.change(screen.getByLabelText('Time to answer'), { target: { value: '30' } });
+    expect(screen.getByLabelText('Points for a correct answer')).toHaveValue(10);
+    type('Points for a correct answer', '50');
     fireEvent.click(screen.getByRole('button', { name: 'Save and publish' }));
 
     expect(await screen.findByRole('heading', { name: 'Your quizzes' })).toBeInTheDocument();
     const [draft] = quizService.create.mock.calls[0]!;
-    expect(draft.questions[0]).toMatchObject({ text: 'One plus one?', timeLimitSeconds: 30 });
+    expect(draft.questions[0]).toMatchObject({ text: 'One plus one?', timeLimitSeconds: 30, points: 50 });
     expect(draft.questions[0].correctOptionId).toBe(draft.questions[0].options[1].id);
     expect(quizService.publish).toHaveBeenCalledWith('new-id');
+  });
+
+  it.each(['0', '101', '2.5', ''])('refuses %j points before calling the server', async (points) => {
+    renderApp('/host/quizzes/new');
+    await screen.findByLabelText('Title');
+    type('Title', 'My quiz');
+    type('Points for a correct answer', points);
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(screen.getByText('Use a whole number from 1 to 100')).toBeInTheDocument();
+    expect(screen.getByLabelText('Points for a correct answer')).toHaveAttribute('aria-invalid', 'true');
+    expect(quizService.create).not.toHaveBeenCalled();
   });
 
   it('shows the server’s validation errors on the matching fields and stays on the page', async () => {
@@ -148,6 +161,7 @@ describe('quiz builder', () => {
           saved: true,
           text: 'Q?',
           timeLimitSeconds: 20,
+          points: 10,
           options: ['a', 'b', 'c', 'd'].map((t, i) => ({ id: `o${i}`, text: t })),
           correctOptionId: 'o0',
         },
@@ -165,10 +179,33 @@ describe('quiz builder', () => {
 });
 
 describe('hosting a live game', () => {
-  const base = { gameId: 'g1', code: '482913', quizTitle: 'Space Race', me: null, myScore: 0 };
-  const question = { id: 'q', text: 'Which planet?', options: ['Earth', 'Jupiter', 'Mars', 'Venus'].map((t, i) => ({ id: `o${i}`, text: t })), number: 1, total: 2, endsAt: Date.now() + 20_000, durationSeconds: 20 };
+  const base = { gameId: 'g1', code: '482913', quizTitle: 'Space Race', questionCount: 2, me: null, myScore: 0 };
+  const hostQuestion = (number: number, text: string, points: number) => ({
+    id: `q${number}`,
+    number,
+    text,
+    points,
+    durationSeconds: 20,
+    correctOptionId: `q${number}o1`,
+    options: ['Earth', 'Jupiter', 'Mars', 'Venus'].map((t, i) => ({ id: `q${number}o${i}`, text: t, count: i === 1 ? 1 : 0 })),
+    answered: 1,
+    correct: 1,
+    timedOut: 0,
+  });
+  const running = {
+    ...base,
+    phase: 'running',
+    players: [{ id: 'p1', nickname: 'Ada', connected: true }, { id: 'p2', nickname: 'Bob', connected: false }],
+    progress: [
+      { id: 'p2', nickname: 'Bob', connected: false, score: 0, rank: 2, completed: 0, finished: false },
+      { id: 'p1', nickname: 'Ada', connected: true, score: 30, rank: 1, completed: 2, finished: true },
+    ],
+    leaderboard: [],
+    questions: [hostQuestion(1, 'Which planet spins fastest?', 30), hostQuestion(2, 'Which planet is red?', 15)],
+    finishedCount: 1,
+  } as GameState;
 
-  it('shows players as they join and sends every control to the server', async () => {
+  it('shows players as they join and starts the game on the server', async () => {
     const double = createSessionDouble({ ...base, phase: 'lobby', players: [] } as GameState);
     gameService.connect.mockResolvedValue(double.session);
     renderApp('/host/games/g1');
@@ -176,20 +213,60 @@ describe('hosting a live game', () => {
     expect(await screen.findByLabelText('Game code 4 8 2 9 1 3')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Start game' })).toBeDisabled();
     act(() => double.push({ ...base, phase: 'lobby', players: [{ id: 'p1', nickname: 'Ada', connected: true }] } as GameState));
-    expect(screen.getByText('1 player ready')).toBeInTheDocument();
+    // The page may still be subscribing to the session when this update arrives; it applies the
+    // update once subscribed, so wait for it rather than checking synchronously.
+    expect(await screen.findByText('1 player ready')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
-    expect(double.session.advance).toHaveBeenCalledOnce();
+    expect(double.session.start).toHaveBeenCalledOnce();
+    act(() => double.push(running));
+    expect(await screen.findByText('1 of 2 players finished')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start game' })).not.toBeInTheDocument();
+  });
 
-    act(() => double.push({ ...base, players: [], phase: 'question', question, answeredCount: 0, myAnswerId: null } as GameState));
-    expect(screen.queryByText('Correct answer')).not.toBeInTheDocument();
-    act(() => double.push({ ...base, players: [], phase: 'reveal', question, correctOptionId: 'o1', answerCounts: { o1: 1 }, myAnswerId: null, myPoints: 0 } as GameState));
-    expect(screen.getByText('Correct answer')).toBeInTheDocument();
+  it('shows each player’s progress and score, best first', async () => {
+    gameService.connect.mockResolvedValue(createSessionDouble(running).session);
+    renderApp('/host/games/g1');
+    const table = await screen.findByRole('region', { name: 'Player progress' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows.map((row) => row.textContent)).toEqual(['1AdaFinished30', '2Bob(offline)0 of 20']);
+  });
+
+  it('previews every question with its answer and points, moving forward and back without affecting players', async () => {
+    const double = createSessionDouble(running);
+    gameService.connect.mockResolvedValue(double.session);
+    renderApp('/host/games/g1');
+    const preview = await screen.findByRole('region', { name: 'Question preview' });
+    expect(within(preview).getByText('Which planet spins fastest?')).toBeInTheDocument();
+    expect(within(preview).getByText(/30 points/)).toBeInTheDocument();
+    expect(within(preview).getByText('Correct answer')).toBeInTheDocument();
+    expect(within(preview).getByRole('button', { name: 'Previous' })).toBeDisabled();
+
+    fireEvent.click(within(preview).getByRole('button', { name: 'Next' }));
+    expect(within(preview).getByText('Which planet is red?')).toBeInTheDocument();
+    expect(within(preview).getByText(/15 points/)).toBeInTheDocument();
+    expect(within(preview).getByRole('button', { name: 'Next' })).toBeDisabled();
+    fireEvent.click(within(preview).getByRole('button', { name: 'Previous' }));
+    expect(within(preview).getByText('Which planet spins fastest?')).toBeInTheDocument();
+
+    // Previewing is local to the host's screen: nothing is sent to the server.
+    expect(double.session.start).not.toHaveBeenCalled();
+    expect(double.session.end).not.toHaveBeenCalled();
+  });
+
+  it('finishes a running game with the scores so far, after confirmation', async () => {
+    const double = createSessionDouble(running);
+    gameService.connect.mockResolvedValue(double.session);
+    renderApp('/host/games/g1');
+    fireEvent.click(await screen.findByRole('button', { name: 'End game' }));
+    expect(within(screen.getByRole('dialog')).getByText(/Scores so far become the final results/)).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'End game' }));
+    await vi.waitFor(() => expect(double.session.end).toHaveBeenCalledOnce());
   });
 
   it('shows the server’s reason when an action is refused', async () => {
     const double = createSessionDouble({ ...base, phase: 'lobby', players: [{ id: 'p1', nickname: 'Ada' }] } as GameState);
-    double.session.advance.mockRejectedValue(new ApiError(0, 'NOT_GAME_HOST', 'Only the host can control this game'));
+    double.session.start.mockRejectedValue(new ApiError(0, 'NOT_GAME_HOST', 'Only the host can control this game'));
     gameService.connect.mockResolvedValue(double.session);
     renderApp('/host/games/g1');
     fireEvent.click(await screen.findByRole('button', { name: 'Start game' }));

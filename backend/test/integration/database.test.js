@@ -148,6 +148,14 @@ describe('quiz content', () => {
       }),
     ).rejects.toThrow(/Question_timeLimitSeconds_check/);
   });
+
+  it.each([0, 101])('rejects a question worth %i points', async (points) => {
+    await expect(
+      prisma.question.create({
+        data: { quizId: quiz.id, position: 300 + points, text: 'Bad', timeLimitSeconds: 20, points },
+      }),
+    ).rejects.toThrow(/Question_points_check/);
+  });
 });
 
 describe('games', () => {
@@ -198,9 +206,19 @@ describe('games', () => {
     ).rejects.toMatchObject({ code: 'P2003' });
   });
 
-  it('rejects negative points', async () => {
+  // A wrong or missing answer costs at most 10 points (never taking a score below zero).
+  it('accepts the largest penalty and rejects anything below it', async () => {
     const { seat } = await startGame();
-    await expect(answer(seat, { pointsAwarded: -1 })).rejects.toThrow(/pointsAwarded_check/);
+    await expect(answer(seat, { isCorrect: false, pointsAwarded: -10 })).resolves.toMatchObject({ pointsAwarded: -10 });
+    const { seat: other } = await startGame();
+    await expect(answer(other, { isCorrect: false, pointsAwarded: -11 })).rejects.toThrow(/pointsAwarded_check/);
+  });
+
+  it('records a question that ran out of time without an option', async () => {
+    const { seat } = await startGame();
+    await expect(answer(seat, { answerOptionId: null, isCorrect: false, pointsAwarded: 0 })).resolves.toMatchObject({
+      answerOptionId: null,
+    });
   });
 
   it('rejects a result for a player from another game', async () => {

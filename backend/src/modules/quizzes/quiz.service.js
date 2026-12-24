@@ -28,6 +28,7 @@ export function toQuizDetail(quiz) {
         id: question.id,
         text: question.text,
         timeLimitSeconds: question.timeLimitSeconds,
+        points: question.points,
         options: question.answerOptions.map((option) => ({ id: option.id, text: option.text })),
         correctIndex: correctIndex === -1 ? null : correctIndex,
       };
@@ -40,6 +41,7 @@ function questionCreateData(question, position) {
     position,
     text: question.text,
     timeLimitSeconds: question.timeLimitSeconds,
+    points: question.points,
     answerOptions: {
       create: question.options.map((option, i) => ({
         position: i,
@@ -149,7 +151,7 @@ export function createQuizService({ prisma }) {
           }
           await tx.question.update({
             where: { id: previous.id },
-            data: { position, text: question.text, timeLimitSeconds: question.timeLimitSeconds },
+            data: { position, text: question.text, timeLimitSeconds: question.timeLimitSeconds, points: question.points },
           });
           // Clear first: the database allows at most one correct option at any moment.
           await tx.answerOption.updateMany({ where: { questionId: previous.id }, data: { isCorrect: false } });

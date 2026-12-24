@@ -32,10 +32,8 @@ async function fakeFetch(url, init) {
 
 let pendingNonce;
 let h;
-let adminEmail;
 
 beforeAll(async () => {
-  adminEmail = `boss-${randomUUID().slice(0, 6)}@example.com`;
   const google = createGoogleClient({
     clientId: CLIENT_ID,
     clientSecret: 'test-secret',
@@ -43,7 +41,7 @@ beforeAll(async () => {
     fetchImpl: fakeFetch,
     jwks,
   });
-  h = await startHarness({ google, configOverrides: { adminEmails: [adminEmail] } });
+  h = await startHarness({ google });
 });
 afterAll(() => h.close());
 
@@ -83,7 +81,7 @@ async function completeLogin(returnTo) {
 describe('Google sign-in', () => {
   it('reports Google as available', async () => {
     const res = await request(h.app).get('/auth/providers').expect(200);
-    expect(res.body).toEqual({ data: { google: true, password: true } });
+    expect(res.body).toEqual({ data: { google: true } });
   });
 
   it('starts the code flow with state, nonce and an S256 PKCE challenge', async () => {
@@ -129,10 +127,68 @@ describe('Google sign-in', () => {
     expect(await h.prisma.user.count({ where: { googleSub: identity.sub } })).toBe(1);
   });
 
-  it('promotes only emails configured in ADMIN_EMAILS', async () => {
-    identity.email = adminEmail;
+  describe('accounts created before Google-only sign-in', () => {
+    const legacyUser = async (overrides = {}) => {
+      const user = await h.prisma.user.create({
+        data: { email: identity.email, displayName: 'Legacy Ada', role: 'user', ...overrides },
+      });
+      h.trackUser(user.id);
+      return user;
+    };
+
+    it('links the one unlinked account with the same verified email, keeping its data', async () => {
+      const legacy = await legacyUser({ role: 'admin' });
+      const quiz = await h.prisma.quiz.create({ data: { ownerId: legacy.id, title: 'Kept quiz' } });
+      identity.email = identity.email.toUpperCase();
+      const { user } = await completeLogin();
+      expect(user.id).toBe(legacy.id);
+      expect(user.googleSub).toBe(identity.sub);
+      expect(user.role).toBe('admin');
+      expect(await h.prisma.quiz.findUnique({ where: { id: quiz.id } })).toMatchObject({ ownerId: legacy.id });
+    });
+
+    it('never links when Google has not verified the email', async () => {
+      const legacy = await legacyUser();
+      tokenOverrides.emailVerified = false;
+      const { res } = await startLogin().then(async ({ state, oauthCookie }) => ({
+        res: await request(h.app).get('/auth/callback').query({ code: 'c', state }).set('Cookie', `qb_oauth=${oauthCookie}`).expect(303),
+      }));
+      expect(res.headers.location).toBe(`${h.config.frontendUrl}/login?error=email_not_verified`);
+      expect((await h.prisma.user.findUnique({ where: { id: legacy.id } })).googleSub).toBeNull();
+    });
+
+    it('never takes over an account already linked to another Google identity', async () => {
+      const other = await legacyUser({ googleSub: `${h.tag}-other-${randomUUID()}` });
+      const { user } = await completeLogin();
+      expect(user.id).not.toBe(other.id);
+      expect((await h.prisma.user.findUnique({ where: { id: other.id } })).googleSub).toBe(other.googleSub);
+    });
+
+    it('creates a new account instead of guessing when several unlinked accounts share the email', async () => {
+      const [a, b] = [await legacyUser(), await legacyUser()];
+      const { user } = await completeLogin();
+      expect([a.id, b.id]).not.toContain(user.id);
+      expect(user.role).toBe('user');
+    });
+
+    it('links only once when two first sign-ins race', async () => {
+      const legacy = await legacyUser();
+      const verified = { ...identity, emailVerified: true };
+      const results = await Promise.all([h.services.userService.upsertGoogleUser(verified), h.services.userService.upsertGoogleUser(verified)]);
+      expect(results.map((u) => u.id)).toEqual([legacy.id, legacy.id]);
+      expect(await h.prisma.user.count({ where: { googleSub: identity.sub } })).toBe(1);
+    });
+
+    it('refuses an identity without a verified email at the service level too', async () => {
+      await expect(h.services.userService.upsertGoogleUser({ ...identity })).rejects.toThrow('verified email');
+    });
+  });
+
+  it('never makes anyone an admin at sign-in: that only comes from taking the Hosting class', async () => {
     const { user } = await completeLogin();
-    expect(user.role).toBe('admin');
+    expect(user.role).toBe('user');
+    const again = await completeLogin();
+    expect(again.user.role).toBe('user');
   });
 
   it.each([
@@ -325,7 +381,7 @@ describe('without Google configured', () => {
   afterAll(() => bare.close());
 
   it('reports sign-in as unavailable and refuses to start it', async () => {
-    expect((await request(bare.app).get('/auth/providers')).body).toEqual({ data: { google: false, password: true } });
+    expect((await request(bare.app).get('/auth/providers')).body).toEqual({ data: { google: false } });
     const res = await request(bare.app).get('/auth/login').expect(503);
     expect(res.body.error.code).toBe('GOOGLE_NOT_CONFIGURED');
   });

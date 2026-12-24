@@ -45,24 +45,28 @@ export function createLeaderboardService({ prisma, redis, logger }) {
   return {
     compute,
 
-    /** @returns {Promise<{ board: ReturnType<typeof rankPlayers>, cache: 'HIT' | 'MISS' | 'BYPASS' }>} */
+    /**
+     * `ttlSeconds` is how long the cached copy has left, as Redis reports it: the remaining
+     * time after a HIT, the full TTL after a MISS stored a fresh copy, null on BYPASS.
+     * @returns {Promise<{ board: ReturnType<typeof rankPlayers>, cache: 'HIT' | 'MISS' | 'BYPASS', ttlSeconds: number | null }>}
+     */
     async get(gameId) {
       if (redisReady()) {
         try {
           const cached = await redis.get(key(gameId));
           if (cached !== null) {
-            await redis.incr(CACHE_KEYS.hits);
-            return { board: JSON.parse(cached), cache: 'HIT' };
+            const [, ttl] = await Promise.all([redis.incr(CACHE_KEYS.hits), redis.ttl(key(gameId))]);
+            return { board: JSON.parse(cached), cache: 'HIT', ttlSeconds: ttl >= 0 ? ttl : null };
           }
           await redis.incr(CACHE_KEYS.misses);
           const board = await compute(gameId);
           await store(gameId, board);
-          return { board, cache: 'MISS' };
+          return { board, cache: 'MISS', ttlSeconds: LEADERBOARD_TTL_SECONDS };
         } catch (err) {
           logger.warn({ err, gameId }, 'Leaderboard cache read failed; using the database');
         }
       }
-      return { board: await compute(gameId), cache: 'BYPASS' };
+      return { board: await compute(gameId), cache: 'BYPASS', ttlSeconds: null };
     },
 
     /** Recomputes after scores changed and replaces the cached copy. */
@@ -72,12 +76,15 @@ export function createLeaderboardService({ prisma, redis, logger }) {
       return board;
     },
 
+    /** Drops the cached copy. Resolves to whether Redis was reachable to do it. */
     async invalidate(gameId) {
-      if (!redisReady()) return;
+      if (!redisReady()) return false;
       try {
         await redis.del(key(gameId));
+        return true;
       } catch (err) {
         logger.warn({ err, gameId }, 'Leaderboard cache invalidation failed');
+        return false;
       }
     },
 
@@ -90,7 +97,7 @@ export function createLeaderboardService({ prisma, redis, logger }) {
         for await (const keys of redis.scanIterator({ MATCH: `${CACHE_KEYS.prefix}*`, COUNT: 100 })) {
           for (const entryKey of keys) {
             if (entries.length >= 100) break;
-            entries.push({ key: entryKey, ttlSeconds: await redis.ttl(entryKey) });
+            entries.push({ key: entryKey, gameId: entryKey.slice(CACHE_KEYS.prefix.length), ttlSeconds: await redis.ttl(entryKey) });
           }
         }
         entries.sort((a, b) => a.key.localeCompare(b.key));

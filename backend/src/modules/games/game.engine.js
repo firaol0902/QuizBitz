@@ -1,7 +1,12 @@
 import { randomInt } from 'node:crypto';
 import { AppError } from '../../lib/errors.js';
+import { rankPlayers } from './leaderboard.service.js';
 
 export const MAX_PLAYERS = 200;
+/** What a wrong or missing answer costs; a total never goes below 0. */
+export const WRONG_PENALTY = 10;
+/** How long a player sees "Correct +10" / "Wrong -10" before their next question opens. */
+export const FEEDBACK_MS = 2000;
 const JOIN_CODE_ATTEMPTS = 20;
 // How long a finished or cancelled game stays in memory so reconnecting screens still see it.
 const RETAIN_ENDED_MS = 10 * 60 * 1000;
@@ -18,8 +23,13 @@ const errors = {
   notFound: () => fail(404, 'GAME_NOT_FOUND', 'No game found with that code'),
   notHost: () => fail(403, 'NOT_GAME_HOST', 'Only the host can control this game'),
   notPlayer: () => fail(403, 'NOT_IN_GAME', 'Join this game first'),
+  notStarted: () => fail(409, 'GAME_NOT_STARTED', 'The host has not started the game yet'),
   closed: () => fail(409, 'QUESTION_CLOSED', 'This question is no longer open'),
   duplicate: () => fail(409, 'ALREADY_ANSWERED', 'You already answered this question'),
+  alreadyHosting: () =>
+    fail(409, 'ALREADY_HOSTING', 'You are the host. End your open room before you open another; to play, sign out to give up the Hosting class.'),
+  alreadyPlaying: () =>
+    fail(409, 'ALREADY_PLAYING', 'You are a player in an open game. Leave it or wait for it to end before you host or join another.'),
   over: () => fail(409, 'GAME_OVER', 'This game has ended'),
 };
 
@@ -29,131 +39,186 @@ export function generateJoinCode() {
 }
 
 /**
- * Points for a correct answer: half the question's points for being right, the other half
- * scaled by how much time was left. Wrong or missing answers score nothing.
+ * The change to a player's score for one question: the question's points when correct;
+ * otherwise minus WRONG_PENALTY, but never taking the total below 0. Speed does not matter.
  */
-export function scoreAnswer({ correct, points, durationMs, remainingMs }) {
-  if (!correct) return 0;
-  const fraction = Math.min(1, Math.max(0, remainingMs / durationMs));
-  return Math.round(points * (0.5 + 0.5 * fraction));
+export function scoreAnswer({ correct, points, currentScore }) {
+  if (correct) return points;
+  // `0 -` rather than unary minus, so a player at 0 loses 0 (not -0).
+  return 0 - Math.min(WRONG_PENALTY, Math.max(0, currentScore));
 }
 
 const isUniqueViolation = (err) => err?.code === 'P2002';
 
 /**
- * The authoritative game engine. Game state lives in this process while a game runs and every
- * outcome is written to PostgreSQL: seats, each answer with its points, running scores, final
- * results. Clients only send intents (join, answer, advance); they never decide correctness,
- * timing or scores.
+ * The authoritative game engine for self-paced games. After the host starts a game, each player
+ * moves through the questions alone: every question has its own timer per player, a short
+ * right/wrong feedback, then the next question opens automatically. The game finishes when every
+ * player has done every question, or when the host ends it (keeping the scores so far).
+ *
+ * Game state lives in this process while a game runs; every outcome is written to PostgreSQL:
+ * seats, each answer with the points it changed, running scores, final results. Clients only
+ * send intents (join, answer, start, end); they never decide correctness, timing or scores, and
+ * players never see which option is correct until the results.
  *
  * One backend instance owns all live games. Running several instances would need a shared
  * Socket.IO adapter and game ownership, which this project does not need.
  */
-export function createGameEngine({ prisma, quizService, leaderboard, logger, now = Date.now }) {
+export function createGameEngine({ prisma, quizService, leaderboard, logger, now = Date.now, feedbackMs = FEEDBACK_MS }) {
   /** @type {Map<string, any>} */
   const runtimes = new Map();
   let io = null;
 
   // ------------------------------------------------------------------ state shaping
 
-  function liveQuestion(rt) {
-    const q = rt.questions[rt.index];
+  /** A question as a player sees it. Rebuilt field by field: the correct option is never in it. */
+  function playerQuestion(rt, player) {
+    const q = rt.questions[player.index];
     return {
       id: q.id,
       text: q.text,
-      // Deliberately rebuilt field by field: the correct option id must never be in here.
       options: q.options.map((option) => ({ id: option.id, text: option.text })),
-      number: rt.index + 1,
+      number: player.index + 1,
       total: rt.questions.length,
-      endsAt: rt.endsAt,
+      points: q.points,
+      endsAt: player.endsAt,
       durationSeconds: q.timeLimitSeconds,
     };
   }
 
-  /** What one viewer may see right now. Players only ever get their own answer and points. */
+  /** Every question with its answer and live counts. Only ever sent to the game's host. */
+  function hostQuestions(rt) {
+    return rt.questions.map((q, i) => {
+      const stats = rt.stats.get(q.id);
+      return {
+        id: q.id,
+        number: i + 1,
+        text: q.text,
+        points: q.points,
+        durationSeconds: q.timeLimitSeconds,
+        correctOptionId: q.correctOptionId,
+        options: q.options.map((o) => ({ id: o.id, text: o.text, count: stats.counts[o.id] ?? 0 })),
+        answered: stats.answered,
+        correct: stats.correct,
+        timedOut: stats.timedOut,
+      };
+    });
+  }
+
+  const finishedCount = (rt) => [...rt.players.values()].filter((p) => p.stage === 'done').length;
+
+  function hostProgress(rt) {
+    const board = new Map(rankPlayers([...rt.players.values()]).map((entry) => [entry.playerId, entry.rank]));
+    return [...rt.players.values()].map((p) => ({
+      id: p.id,
+      nickname: p.nickname,
+      connected: p.sockets > 0,
+      score: p.score,
+      rank: board.get(p.id),
+      // How many questions this player has completed (answered or timed out).
+      completed: p.stage === 'done' ? rt.questions.length : Math.max(0, p.index + (p.stage === 'feedback' ? 1 : 0)),
+      finished: p.stage === 'done',
+    }));
+  }
+
+  /** What one viewer may see right now. Players only ever get their own answers and points. */
   function stateFor(rt, viewer) {
     const me = viewer.kind === 'player' ? rt.players.get(viewer.playerId) : null;
     const base = {
       gameId: rt.id,
       code: rt.code,
       quizTitle: rt.quizTitle,
+      questionCount: rt.questions.length,
       players: [...rt.players.values()].map((p) => ({ id: p.id, nickname: p.nickname, connected: p.sockets > 0 })),
       me: me ? { id: me.id, nickname: me.nickname } : null,
       myScore: me?.score ?? 0,
       serverTime: now(),
     };
-    const mine = me ? rt.answers.get(me.id) : undefined;
 
-    switch (rt.phase) {
-      case 'lobby':
-        return { ...base, phase: 'lobby' };
+    if (rt.phase === 'lobby') return { ...base, phase: 'lobby' };
+    if (rt.phase === 'cancelled') return { ...base, phase: 'cancelled' };
+    if (rt.phase === 'podium') {
+      return { ...base, phase: 'podium', leaderboard: rt.board, ...(viewer.kind === 'host' ? { questions: hostQuestions(rt) } : {}) };
+    }
+
+    // Running (or finishing: answers are closed while results are written).
+    if (viewer.kind === 'host') {
+      return {
+        ...base,
+        phase: 'running',
+        progress: hostProgress(rt),
+        leaderboard: rankPlayers([...rt.players.values()]),
+        questions: hostQuestions(rt),
+        finishedCount: finishedCount(rt),
+      };
+    }
+    if (!me) return { ...base, phase: 'cancelled' };
+    switch (me.stage) {
       case 'question':
-      case 'closing':
+      case 'scoring':
+        return { ...base, phase: 'question', question: playerQuestion(rt, me), submitted: me.stage === 'scoring' };
+      case 'feedback':
         return {
           ...base,
-          phase: 'question',
-          question: liveQuestion(rt),
-          answeredCount: rt.answers.size,
-          myAnswerId: mine?.optionId ?? null,
+          phase: 'feedback',
+          // Right or wrong and the points, but never which option was correct.
+          result: me.feedback.result,
+          pointsDelta: me.feedback.delta,
+          number: me.index + 1,
+          total: rt.questions.length,
+          nextAt: me.feedback.nextAt,
         };
-      case 'reveal':
-        return {
-          ...base,
-          phase: 'reveal',
-          question: liveQuestion(rt),
-          correctOptionId: rt.questions[rt.index].correctOptionId,
-          answerCounts: rt.answerCounts,
-          myAnswerId: mine?.optionId ?? null,
-          myPoints: mine?.points ?? 0,
-        };
-      case 'leaderboard':
-        return { ...base, phase: 'leaderboard', leaderboard: rt.board, isFinalQuestion: rt.index === rt.questions.length - 1 };
-      case 'podium':
-        return { ...base, phase: 'podium', leaderboard: rt.board };
-      case 'cancelled':
-        return { ...base, phase: 'cancelled' };
+      case 'done':
+        return { ...base, phase: 'finished', finishedCount: finishedCount(rt), playerCount: rt.players.size };
       default:
-        throw new Error(`Unknown phase ${rt.phase}`);
+        throw new Error(`Unknown player stage ${me.stage}`);
     }
   }
 
+  function emitTo(rt, player) {
+    if (!io || player.sockets === 0) return;
+    io.to(rooms.player(rt.id, player.id)).emit('game:state', stateFor(rt, { kind: 'player', playerId: player.id }));
+  }
+
+  function emitHost(rt) {
+    io?.to(rooms.host(rt.id)).emit('game:state', stateFor(rt, { kind: 'host' }));
+  }
+
   function broadcast(rt) {
-    if (!io) return;
-    io.to(rooms.host(rt.id)).emit('game:state', stateFor(rt, { kind: 'host' }));
-    for (const player of rt.players.values()) {
-      if (player.sockets > 0) {
-        io.to(rooms.player(rt.id, player.id)).emit('game:state', stateFor(rt, { kind: 'player', playerId: player.id }));
-      }
-    }
+    emitHost(rt);
+    for (const player of rt.players.values()) emitTo(rt, player);
   }
 
   // ------------------------------------------------------------------ runtime lifecycle
 
+  function newPlayer(p) {
+    return { id: p.id, userId: p.userId, nickname: p.nickname, score: p.score, sockets: 0, index: -1, stage: 'waiting', timer: null };
+  }
+
   function buildRuntime(game, quiz, players) {
+    const questions = quiz.questions.map((q) => ({
+      id: q.id,
+      text: q.text,
+      timeLimitSeconds: q.timeLimitSeconds,
+      points: q.points,
+      options: q.answerOptions.map((o) => ({ id: o.id, text: o.text })),
+      correctOptionId: q.answerOptions.find((o) => o.isCorrect)?.id,
+    }));
     return {
       id: game.id,
       code: game.joinCode,
       hostId: game.hostId,
       quizTitle: quiz.title,
-      questions: quiz.questions.map((q) => ({
-        id: q.id,
-        text: q.text,
-        timeLimitSeconds: q.timeLimitSeconds,
-        points: q.points,
-        options: q.answerOptions.map((o) => ({ id: o.id, text: o.text })),
-        correctOptionId: q.answerOptions.find((o) => o.isCorrect)?.id,
-      })),
+      questions,
       phase: 'lobby',
-      index: -1,
-      players: new Map(players.map((p) => [p.id, { id: p.id, userId: p.userId, nickname: p.nickname, score: p.score, sockets: 0 }])),
-      answers: new Map(),
-      answerCounts: {},
+      players: new Map(players.map((p) => [p.id, newPlayer(p)])),
+      stats: new Map(questions.map((q) => [q.id, { answered: 0, correct: 0, timedOut: 0, counts: {} }])),
       pending: new Set(),
       board: [],
-      endsAt: 0,
-      timer: null,
-      // Host actions and timer expiry run one at a time per game, so two quick clicks
-      // can never skip a phase.
+      // Leaderboard cache refreshes run one after another, so an older ranking never overwrites
+      // a newer one in Redis.
+      boardRefresh: Promise.resolve(),
+      // Start, end and finish run one at a time per game.
       queue: Promise.resolve(),
     };
   }
@@ -164,7 +229,7 @@ export function createGameEngine({ prisma, quizService, leaderboard, logger, now
     return run;
   }
 
-  /** Lobbies survive a restart (they have no timers); everything else is only ever in memory. */
+  /** Lobbies survive a restart (they have no timers); running games are only ever in memory. */
   async function getRuntime(gameId) {
     const existing = runtimes.get(gameId);
     if (existing) return existing;
@@ -183,62 +248,138 @@ export function createGameEngine({ prisma, quizService, leaderboard, logger, now
     return rt;
   }
 
+  function stopTimers(rt) {
+    for (const player of rt.players.values()) clearTimeout(player.timer);
+  }
+
   function retireLater(rt) {
-    clearTimeout(rt.timer);
+    stopTimers(rt);
     setTimeout(() => {
       if (runtimes.get(rt.id) === rt) runtimes.delete(rt.id);
     }, RETAIN_ENDED_MS).unref();
   }
 
-  // ------------------------------------------------------------------ phase transitions
+  function refreshBoard(rt) {
+    rt.boardRefresh = rt.boardRefresh
+      .then(() => leaderboard.refresh(rt.id))
+      .catch((err) => logger.warn({ err, gameId: rt.id }, 'Leaderboard refresh failed'));
+    return rt.boardRefresh;
+  }
 
-  async function openQuestion(rt, index) {
+  // ------------------------------------------------------------------ per-player progress
+
+  function openQuestion(rt, player, index) {
     const question = rt.questions[index];
-    rt.index = index;
-    rt.answers = new Map();
-    rt.answerCounts = Object.fromEntries(question.options.map((o) => [o.id, 0]));
-    rt.openedAt = now();
-    rt.endsAt = rt.openedAt + question.timeLimitSeconds * 1000;
-    rt.phase = 'question';
-    await prisma.game.update({
-      where: { id: rt.id },
-      data: index === 0
-        ? { status: 'in_progress', startedAt: new Date(rt.openedAt), currentQuestionIndex: 0 }
-        : { currentQuestionIndex: index },
-    });
-    clearTimeout(rt.timer);
-    rt.timer = setTimeout(() => {
-      enqueue(rt, () => closeQuestion(rt)).catch((err) => logger.error({ err, gameId: rt.id }, 'Closing question failed'));
-    }, rt.endsAt - now());
-    rt.timer.unref?.();
-    broadcast(rt);
+    player.index = index;
+    player.stage = 'question';
+    player.openedAt = now();
+    player.endsAt = player.openedAt + question.timeLimitSeconds * 1000;
+    clearTimeout(player.timer);
+    player.timer = setTimeout(() => {
+      timeOut(rt, player, index).catch((err) => logger.error({ err, gameId: rt.id }, 'Timing out a question failed'));
+    }, player.endsAt - now());
+    player.timer.unref?.();
   }
 
-  /** Stops accepting answers, waits for in-flight writes, then adds this question's points. */
-  async function closeQuestion(rt) {
-    if (rt.phase !== 'question') return;
-    rt.phase = 'closing';
-    clearTimeout(rt.timer);
-    await Promise.allSettled([...rt.pending]);
-
-    const question = rt.questions[rt.index];
-    await prisma.$executeRaw`
-      UPDATE "GamePlayer" AS gp
-      SET "score" = gp."score" + pa."pointsAwarded"
-      FROM "PlayerAnswer" AS pa
-      WHERE pa."gamePlayerId" = gp."id" AND pa."questionId" = ${question.id}::uuid AND gp."gameId" = ${rt.id}::uuid`;
-
-    for (const [playerId, answer] of rt.answers) {
-      rt.answerCounts[answer.optionId] = (rt.answerCounts[answer.optionId] ?? 0) + 1;
-      const player = rt.players.get(playerId);
-      if (player) player.score += answer.points;
+  /**
+   * Records one answered or timed-out question and the score change, in one transaction. The
+   * caller has already moved the player out of 'question' synchronously, so a second submit,
+   * or the timer firing at the same moment, cannot record the same question twice.
+   */
+  async function record(rt, player, { question, optionId, correct, responseTimeMs }) {
+    const delta = scoreAnswer({ correct, points: question.points, currentScore: player.score });
+    const write = prisma.$transaction([
+      prisma.playerAnswer.create({
+        data: {
+          gamePlayerId: player.id,
+          questionId: question.id,
+          answerOptionId: optionId,
+          isCorrect: correct,
+          pointsAwarded: delta,
+          responseTimeMs,
+        },
+      }),
+      prisma.gamePlayer.update({ where: { id: player.id }, data: { score: { increment: delta } } }),
+    ]);
+    rt.pending.add(write);
+    try {
+      await write;
+    } finally {
+      rt.pending.delete(write);
     }
-    rt.board = await leaderboard.refresh(rt.id);
-    rt.phase = 'reveal';
-    broadcast(rt);
+
+    player.score += delta;
+    const stats = rt.stats.get(question.id);
+    if (optionId) {
+      stats.answered += 1;
+      stats.counts[optionId] = (stats.counts[optionId] ?? 0) + 1;
+      if (correct) stats.correct += 1;
+    } else {
+      stats.timedOut += 1;
+    }
+    refreshBoard(rt);
+
+    // The host may have ended the game while this was being written; the score still counts.
+    if (rt.phase !== 'running') return;
+    player.stage = 'feedback';
+    player.feedback = { result: optionId ? (correct ? 'correct' : 'wrong') : 'timeout', delta, nextAt: now() + feedbackMs };
+    clearTimeout(player.timer);
+    player.timer = setTimeout(() => moveOn(rt, player), feedbackMs);
+    player.timer.unref?.();
+    emitTo(rt, player);
+    emitHost(rt);
   }
 
+  async function timeOut(rt, player, index) {
+    if (rt.phase !== 'running' || player.stage !== 'question' || player.index !== index) return;
+    player.stage = 'scoring';
+    const question = rt.questions[index];
+    try {
+      await record(rt, player, { question, optionId: null, correct: false, responseTimeMs: question.timeLimitSeconds * 1000 });
+    } catch (err) {
+      if (rt.phase !== 'running') return;
+      if (isUniqueViolation(err)) {
+        // Already recorded elsewhere: move on without counting it twice.
+        player.stage = 'feedback';
+        player.feedback = { result: 'timeout', delta: 0, nextAt: now() };
+        moveOn(rt, player);
+        return;
+      }
+      // The database could not record it (for example a brief outage). Try again shortly, so
+      // the player is never stuck and the game can still finish on its own.
+      logger.warn({ err, gameId: rt.id }, 'Recording a timed-out question failed; retrying');
+      player.stage = 'question';
+      player.timer = setTimeout(() => {
+        timeOut(rt, player, index).catch((e) => logger.error({ err: e, gameId: rt.id }, 'Timing out a question failed'));
+      }, 1000);
+      player.timer.unref?.();
+    }
+  }
+
+  function moveOn(rt, player) {
+    if (rt.phase !== 'running' || player.stage !== 'feedback') return;
+    if (player.index + 1 < rt.questions.length) {
+      openQuestion(rt, player, player.index + 1);
+      emitTo(rt, player);
+      emitHost(rt);
+      return;
+    }
+    player.stage = 'done';
+    // Everyone waiting sees the finished count change.
+    broadcast(rt);
+    if ([...rt.players.values()].every((p) => p.stage === 'done')) {
+      enqueue(rt, () => finish(rt)).catch((err) => logger.error({ err, gameId: rt.id }, 'Finishing the game failed'));
+    }
+  }
+
+  /** Writes the final results. Used when everyone has finished and when the host ends early. */
   async function finish(rt) {
+    if (rt.phase !== 'running') return;
+    rt.phase = 'finishing';
+    stopTimers(rt);
+    await Promise.allSettled([...rt.pending]);
+    await rt.boardRefresh;
+
     const board = await leaderboard.refresh(rt.id);
     const correct = await prisma.playerAnswer.groupBy({
       by: ['gamePlayerId'],
@@ -263,6 +404,30 @@ export function createGameEngine({ prisma, quizService, leaderboard, logger, now
     rt.phase = 'podium';
     broadcast(rt);
     retireLater(rt);
+  }
+
+  /**
+   * Runs `action` in a transaction holding a per-user advisory lock, so two simultaneous
+   * "host" or "join" requests from the same account cannot both pass the checks in openRole.
+   */
+  function asOnlyRole(userId, action) {
+    return prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 0))`;
+      return action(tx);
+    });
+  }
+
+  /**
+   * What this user is busy with: hosting an open game ('host'), holding the Hosting class without
+   * an open game ('slot'), or playing in an open game ('player').
+   */
+  async function openRole(tx, userId) {
+    const open = { in: ['lobby', 'in_progress'] };
+    const hosting = await tx.game.findFirst({ where: { hostId: userId, status: open }, select: { id: true } });
+    if (hosting) return { kind: 'host', gameId: hosting.id };
+    if (await tx.hostSlot.findUnique({ where: { userId }, select: { id: true } })) return { kind: 'slot', gameId: null };
+    const seat = await tx.gamePlayer.findFirst({ where: { userId, game: { status: open } }, select: { gameId: true } });
+    return seat ? { kind: 'player', gameId: seat.gameId } : null;
   }
 
   async function runtimeForHost(user, gameId) {
@@ -292,11 +457,17 @@ export function createGameEngine({ prisma, quizService, leaderboard, logger, now
       }
     },
 
+    /** Any signed-in user may host, one open game at a time, and never while playing in one. */
     async createGame(user, quizId) {
       const quiz = await quizService.getPlayable(user.id, quizId);
       for (let attempt = 0; attempt < JOIN_CODE_ATTEMPTS; attempt += 1) {
         try {
-          const game = await prisma.game.create({ data: { quizId: quiz.id, hostId: user.id, joinCode: generateJoinCode() } });
+          const game = await asOnlyRole(user.id, async (tx) => {
+            const busy = await openRole(tx, user.id);
+            if (busy?.kind === 'host') throw errors.alreadyHosting();
+            if (busy?.kind === 'player') throw errors.alreadyPlaying();
+            return tx.game.create({ data: { quizId: quiz.id, hostId: user.id, joinCode: generateJoinCode() } });
+          });
           runtimes.set(game.id, buildRuntime(game, quiz, []));
           logger.info({ gameId: game.id, quizId }, 'Game created');
           return { gameId: game.id, code: game.joinCode };
@@ -308,6 +479,7 @@ export function createGameEngine({ prisma, quizService, leaderboard, logger, now
       throw fail(503, 'NO_JOIN_CODE', 'Could not allocate a game code. Try again.');
     },
 
+    /** Joining is only possible in the lobby; once the host starts, the code admits no one new. */
     async joinGame(user, { code, nickname }) {
       const game = await prisma.game.findFirst({
         where: { joinCode: code, status: { in: ['lobby', 'in_progress'] } },
@@ -328,19 +500,31 @@ export function createGameEngine({ prisma, quizService, leaderboard, logger, now
 
       let created;
       try {
-        created = await prisma.gamePlayer.create({ data: { gameId: game.id, userId: user.id, nickname } });
+        created = await asOnlyRole(user.id, async (tx) => {
+          const busy = await openRole(tx, user.id);
+          // The host, with or without an open room, never plays.
+          if (busy?.kind === 'host' || busy?.kind === 'slot') throw errors.alreadyHosting();
+          if (busy?.kind === 'player') throw errors.alreadyPlaying();
+          return tx.gamePlayer.create({ data: { gameId: game.id, userId: user.id, nickname } });
+        });
       } catch (err) {
         if (!isUniqueViolation(err)) throw err;
         const raced = await prisma.gamePlayer.findUnique({ where: { gameId_userId: { gameId: game.id, userId: user.id } } });
         if (raced) return { gameId: game.id, playerId: raced.id, nickname: raced.nickname };
         throw fail(409, 'NICKNAME_TAKEN', 'Someone in this game already has that nickname');
       }
-      rt.players.set(created.id, { id: created.id, userId: user.id, nickname, score: 0, sockets: 0 });
+      // The host may have started while the seat was being written: the seat exists, but the
+      // player is not part of the running game.
+      if (rt.phase !== 'lobby') {
+        await prisma.gamePlayer.delete({ where: { id: created.id } });
+        throw fail(409, 'GAME_ALREADY_STARTED', 'This game has already started');
+      }
+      rt.players.set(created.id, newPlayer({ ...created, score: 0 }));
       broadcast(rt);
       return { gameId: game.id, playerId: created.id, nickname };
     },
 
-    /** Leaving is only possible in the lobby; mid-game a player simply stops answering. */
+    /** Leaving is only possible in the lobby; mid-game a player's remaining questions time out. */
     async leaveGame(user, gameId) {
       const rt = await getRuntime(gameId);
       if (!rt || rt.phase !== 'lobby') throw fail(409, 'GAME_ALREADY_STARTED', 'You can only leave before the game starts');
@@ -382,7 +566,7 @@ export function createGameEngine({ prisma, quizService, leaderboard, logger, now
           const player = rt.players.get(viewer.playerId);
           if (player) {
             player.sockets += 1;
-            if (player.sockets === 1) broadcast(rt);
+            if (player.sockets === 1) emitHost(rt);
           }
         }
       }
@@ -390,7 +574,7 @@ export function createGameEngine({ prisma, quizService, leaderboard, logger, now
     },
 
     async endedState(game, viewer) {
-      const base = { gameId: game.id, code: game.joinCode, quizTitle: game.quiz.title, players: [], me: null, myScore: 0, serverTime: now() };
+      const base = { gameId: game.id, code: game.joinCode, quizTitle: game.quiz.title, questionCount: 0, players: [], me: null, myScore: 0, serverTime: now() };
       if (game.status !== 'finished') return { ...base, phase: 'cancelled' };
       const results = await prisma.gameResult.findMany({ where: { gameId: game.id }, orderBy: [{ rank: 'asc' }], include: { gamePlayer: true } });
       const board = results.map((r) => ({ playerId: r.gamePlayerId, nickname: r.gamePlayer.nickname, score: r.finalScore, rank: r.rank }));
@@ -412,102 +596,97 @@ export function createGameEngine({ prisma, quizService, leaderboard, logger, now
         const player = rt?.players.get(viewer.playerId);
         if (!player) continue;
         player.sockets = Math.max(0, player.sockets - 1);
-        if (player.sockets === 0) broadcast(rt);
+        if (player.sockets === 0) emitHost(rt);
       }
     },
 
-    async answer(user, gameId, optionId) {
+    /**
+     * A player's answer to their current question. `questionId` must name it, so an answer sent
+     * just as that question timed out can never be counted for the next one.
+     */
+    async answer(user, gameId, questionId, optionId) {
       const rt = runtimes.get(gameId);
       if (!rt) throw errors.over();
       const player = [...rt.players.values()].find((p) => p.userId === user.id);
       if (!player) throw errors.notPlayer();
-      const receivedAt = now();
-      if (rt.phase !== 'question' || receivedAt > rt.endsAt) throw errors.closed();
-      if (rt.answers.has(player.id)) throw errors.duplicate();
+      if (rt.phase === 'lobby') throw errors.notStarted();
+      if (rt.phase !== 'running') throw errors.over();
 
-      const question = rt.questions[rt.index];
+      const question = rt.questions[player.index];
+      const receivedAt = now();
+      if (!question || question.id !== questionId) {
+        // The player has moved past it (or never reached it).
+        const earlier = rt.questions.findIndex((q) => q.id === questionId);
+        throw earlier !== -1 && earlier < player.index ? errors.duplicate() : errors.closed();
+      }
+      if (player.stage !== 'question') throw errors.duplicate();
+      if (receivedAt > player.endsAt) throw errors.closed();
       if (!question.options.some((o) => o.id === optionId)) {
         throw fail(400, 'INVALID_OPTION', 'That is not an answer to the current question');
       }
-      const correct = optionId === question.correctOptionId;
-      const points = scoreAnswer({
-        correct,
-        points: question.points,
-        durationMs: question.timeLimitSeconds * 1000,
-        remainingMs: rt.endsAt - receivedAt,
-      });
 
-      // Reserved synchronously, so a second submit in the same tick is already a duplicate.
-      rt.answers.set(player.id, { optionId, points });
-      const write = prisma.playerAnswer.create({
-        data: {
-          gamePlayerId: player.id,
-          questionId: question.id,
-          answerOptionId: optionId,
-          isCorrect: correct,
-          pointsAwarded: points,
-          responseTimeMs: receivedAt - rt.openedAt,
-        },
-      });
-      rt.pending.add(write);
+      // Reserved synchronously, so a second submit, or the timer, is too late from here on.
+      player.stage = 'scoring';
+      clearTimeout(player.timer);
       try {
-        await write;
+        await record(rt, player, {
+          question,
+          optionId,
+          correct: optionId === question.correctOptionId,
+          responseTimeMs: receivedAt - player.openedAt,
+        });
       } catch (err) {
         // The unique constraint is the final guard against duplicates (for example two tabs).
         if (isUniqueViolation(err)) throw errors.duplicate();
-        rt.answers.delete(player.id);
+        // Nothing was recorded: let the player try again while time remains.
+        if (rt.phase === 'running' && player.stage === 'scoring' && player.index === rt.questions.indexOf(question)) {
+          player.stage = 'question';
+          player.timer = setTimeout(() => {
+            timeOut(rt, player, player.index).catch((e) => logger.error({ err: e, gameId }, 'Timing out a question failed'));
+          }, Math.max(0, player.endsAt - now()));
+          player.timer.unref?.();
+        }
         throw err;
-      } finally {
-        rt.pending.delete(write);
-      }
-
-      broadcast(rt);
-      const connected = [...rt.players.values()].filter((p) => p.sockets > 0);
-      if (connected.length > 0 && connected.every((p) => rt.answers.has(p.id))) {
-        enqueue(rt, () => closeQuestion(rt)).catch((err) => logger.error({ err, gameId }, 'Closing question failed'));
       }
     },
 
-    /** Host moves the game on: start, reveal early, show standings, next question or podium. */
-    async advance(user, gameId) {
+    /** Host starts the game: every player's first question opens now. */
+    async start(user, gameId) {
       const rt = await runtimeForHost(user, gameId);
       return enqueue(rt, async () => {
-        switch (rt.phase) {
-          case 'lobby':
-            if (rt.players.size === 0) throw fail(409, 'NO_PLAYERS', 'Wait for at least one player to join');
-            return openQuestion(rt, 0);
-          case 'question':
-            return closeQuestion(rt);
-          case 'reveal':
-            rt.board = (await leaderboard.get(rt.id)).board;
-            rt.phase = 'leaderboard';
-            return broadcast(rt);
-          case 'leaderboard':
-            return rt.index === rt.questions.length - 1 ? finish(rt) : openQuestion(rt, rt.index + 1);
-          case 'closing':
-            return undefined;
-          default:
-            throw errors.over();
-        }
+        if (rt.phase === 'podium' || rt.phase === 'cancelled' || rt.phase === 'finishing') throw errors.over();
+        if (rt.phase !== 'lobby') throw fail(409, 'GAME_ALREADY_STARTED', 'This game has already started');
+        if (rt.players.size === 0) throw fail(409, 'NO_PLAYERS', 'Wait for at least one player to join');
+        await prisma.game.update({ where: { id: rt.id }, data: { status: 'in_progress', startedAt: new Date(now()) } });
+        rt.phase = 'running';
+        for (const player of rt.players.values()) openQuestion(rt, player, 0);
+        await refreshBoard(rt);
+        broadcast(rt);
+        logger.info({ gameId, players: rt.players.size }, 'Game started');
       });
     },
 
-    /** Host ends the game early. Answers stay recorded; no results are written. */
+    /**
+     * Host ends the game. A running game finishes now with the scores so far (results are
+     * written); a game still in the lobby is cancelled, since nothing was played.
+     */
     async end(user, gameId) {
       const rt = await runtimeForHost(user, gameId);
       return enqueue(rt, async () => {
-        if (rt.phase === 'podium' || rt.phase === 'cancelled') return;
+        if (rt.phase === 'running') return finish(rt);
+        if (rt.phase !== 'lobby') return undefined;
         await prisma.game.update({ where: { id: rt.id }, data: { status: 'cancelled', endedAt: new Date() } });
         await leaderboard.invalidate(rt.id);
         rt.phase = 'cancelled';
         broadcast(rt);
         retireLater(rt);
+        return undefined;
       });
     },
 
     /** For tests and shutdown. */
     stopAll() {
-      for (const rt of runtimes.values()) clearTimeout(rt.timer);
+      for (const rt of runtimes.values()) stopTimers(rt);
       runtimes.clear();
     },
   };

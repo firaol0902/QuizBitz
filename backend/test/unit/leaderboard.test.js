@@ -23,13 +23,16 @@ describe('ranking', () => {
 });
 
 describe('scoring', () => {
-  it('gives nothing for a wrong answer and 50-100% of the points for a right one', () => {
-    const base = { points: 1000, durationMs: 20_000 };
-    expect(scoreAnswer({ ...base, correct: false, remainingMs: 20_000 })).toBe(0);
-    expect(scoreAnswer({ ...base, correct: true, remainingMs: 20_000 })).toBe(1000);
-    expect(scoreAnswer({ ...base, correct: true, remainingMs: 10_000 })).toBe(750);
-    expect(scoreAnswer({ ...base, correct: true, remainingMs: 0 })).toBe(500);
-    expect(scoreAnswer({ ...base, correct: true, remainingMs: -50 })).toBe(500);
+  it('gives exactly the question points for a right answer, whatever the speed', () => {
+    expect(scoreAnswer({ correct: true, points: 30, currentScore: 0 })).toBe(30);
+    expect(scoreAnswer({ correct: true, points: 1, currentScore: 500 })).toBe(1);
+  });
+
+  it('takes 10 points for a wrong or missing answer, never below a total of 0', () => {
+    expect(scoreAnswer({ correct: false, points: 30, currentScore: 50 })).toBe(-10);
+    expect(scoreAnswer({ correct: false, points: 30, currentScore: 10 })).toBe(-10);
+    expect(scoreAnswer({ correct: false, points: 30, currentScore: 4 })).toBe(-4);
+    expect(Object.is(scoreAnswer({ correct: false, points: 30, currentScore: 0 }), 0)).toBe(true);
   });
 });
 
