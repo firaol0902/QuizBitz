@@ -1,0 +1,249 @@
+// QuizBlitz database schema.
+//
+// Constraints Prisma cannot express (CHECKs, partial unique indexes) are added by hand at the
+// end of the initial migration; they are listed next to the model they protect.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// The only two roles. Enforced on the server; nobody can choose their own.
+enum Role {
+  user
+  admin
+}
+
+/// A game moves lobby -> in_progress -> finished, or to cancelled from lobby or in_progress.
+/// Transitions are enforced by the game service, not by clients.
+enum GameStatus {
+  lobby
+  in_progress
+  finished
+  cancelled
+}
+
+// ---------------------------------------------------------------- identity and sessions
+
+model User {
+  id          String    @id @default(uuid()) @db.Uuid
+  /// Google's stable subject identifier: the account identity. Emails can change; this cannot.
+  /// Nullable only for development-login users, which never exist in production.
+  googleSub   String?   @unique @db.VarChar(255)
+  email       String    @db.VarChar(320)
+  displayName String    @db.VarChar(100)
+  avatarUrl   String?   @db.VarChar(2048)
+  role        Role      @default(user)
+  lastLoginAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  sessions    Session[]
+  quizzes     Quiz[]
+  hostedGames Game[]
+  gameSeats   GamePlayer[]
+
+  @@index([email])
+}
+
+/// One sign-in on one device. Its refresh tokens form a rotation family: revoking the
+/// session revokes the whole family.
+model Session {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  /// SHA-256 of the opaque session cookie value. The raw value is never stored, so a
+  /// database leak does not yield usable sessions.
+  tokenHash  String    @unique @db.Char(64)
+  /// Absolute end of the session; refreshing never extends past it.
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  userAgent  String?   @db.VarChar(512)
+  lastUsedAt DateTime  @default(now())
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+/// An application refresh token (not a Google token; those are never stored).
+/// Used once: `usedAt` is set on rotation, and presenting a used token again is reuse.
+model RefreshToken {
+  id           String    @id @default(uuid()) @db.Uuid
+  sessionId    String    @db.Uuid
+  /// SHA-256 of the token value.
+  tokenHash    String    @unique @db.Char(64)
+  expiresAt    DateTime
+  usedAt       DateTime?
+  revokedAt    DateTime?
+  /// The token issued when this one was rotated. Unique, so a token rotates at most once.
+  replacedById String?   @unique @db.Uuid
+  createdAt    DateTime  @default(now())
+
+  session    Session       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  replacedBy RefreshToken? @relation("Rotation", fields: [replacedById], references: [id], onDelete: SetNull)
+  replaces   RefreshToken? @relation("Rotation")
+
+  @@index([sessionId])
+}
+
+// ---------------------------------------------------------------- quiz content
+
+model Quiz {
+  id          String   @id @default(uuid()) @db.Uuid
+  ownerId     String   @db.Uuid
+  title       String   @db.VarChar(120)
+  description String?  @db.VarChar(500)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  /// Restrict: a user who owns quizzes cannot be deleted by accident.
+  owner     User       @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  questions Question[]
+  games     Game[]
+
+  @@index([ownerId])
+}
+
+/// CHECK: position >= 0, timeLimitSeconds between 5 and 120, points between 0 and 10000.
+model Question {
+  id               String   @id @default(uuid()) @db.Uuid
+  quizId           String   @db.Uuid
+  /// Order within the quiz, starting at 0.
+  position         Int
+  text             String   @db.VarChar(300)
+  timeLimitSeconds Int      @default(20)
+  points           Int      @default(1000)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  quiz          Quiz           @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  answerOptions AnswerOption[]
+  playerAnswers PlayerAnswer[]
+
+  @@unique([quizId, position])
+}
+
+/// CHECK: position >= 0.
+/// Partial unique index: at most one correct option per question. "At least one" is checked
+/// by the quiz service when a quiz is saved.
+model AnswerOption {
+  id         String   @id @default(uuid()) @db.Uuid
+  questionId String   @db.Uuid
+  position   Int
+  text       String   @db.VarChar(120)
+  /// Secret until the reveal. Never select it into a player-facing payload before then.
+  isCorrect  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  question      Question       @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  playerAnswers PlayerAnswer[]
+
+  @@unique([questionId, position])
+  /// Target of PlayerAnswer's composite foreign key.
+  @@unique([id, questionId])
+}
+
+// ---------------------------------------------------------------- live games
+
+/// CHECK: joinCode is six digits; currentQuestionIndex >= 0.
+/// Partial unique index: a join code is unique among lobby and in_progress games only, so
+/// codes can be reused once a game is over.
+model Game {
+  id                   String     @id @default(uuid()) @db.Uuid
+  quizId               String     @db.Uuid
+  hostId               String     @db.Uuid
+  joinCode             String     @db.Char(6)
+  status               GameStatus @default(lobby)
+  /// Index into the quiz's questions; null while in the lobby.
+  currentQuestionIndex Int?
+  startedAt            DateTime?
+  endedAt              DateTime?
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+
+  /// Restrict: played games are history and keep their quiz and host.
+  quiz    Quiz         @relation(fields: [quizId], references: [id], onDelete: Restrict)
+  host    User         @relation(fields: [hostId], references: [id], onDelete: Restrict)
+  players GamePlayer[]
+  results GameResult[]
+
+  @@index([hostId])
+  @@index([quizId])
+  @@index([status])
+}
+
+/// A signed-in user's seat in one game. CHECK: score >= 0.
+model GamePlayer {
+  id       String   @id @default(uuid()) @db.Uuid
+  gameId   String   @db.Uuid
+  userId   String   @db.Uuid
+  nickname String   @db.VarChar(24)
+  /// Running total during the game; GameResult holds the final snapshot.
+  score    Int      @default(0)
+  joinedAt DateTime @default(now())
+
+  game    Game           @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  user    User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  answers PlayerAnswer[]
+  result  GameResult?
+
+  /// One seat per user per game.
+  @@unique([gameId, userId])
+  /// Nicknames are distinct within a game (the service normalises case and whitespace).
+  @@unique([gameId, nickname])
+  /// Target of GameResult's composite foreign key.
+  @@unique([id, gameId])
+  @@index([userId])
+}
+
+/// CHECK: pointsAwarded >= 0, responseTimeMs >= 0.
+model PlayerAnswer {
+  id             String   @id @default(uuid()) @db.Uuid
+  gamePlayerId   String   @db.Uuid
+  questionId     String   @db.Uuid
+  answerOptionId String   @db.Uuid
+  isCorrect      Boolean
+  pointsAwarded  Int
+  /// Milliseconds from the question opening (server clock) to the answer arriving.
+  responseTimeMs Int
+  answeredAt     DateTime @default(now())
+
+  gamePlayer   GamePlayer   @relation(fields: [gamePlayerId], references: [id], onDelete: Cascade)
+  question     Question     @relation(fields: [questionId], references: [id], onDelete: Restrict)
+  /// Composite key: the chosen option must belong to the answered question.
+  answerOption AnswerOption @relation(fields: [answerOptionId, questionId], references: [id, questionId], onDelete: Restrict)
+
+  /// A player answers each question once. The database rejects duplicates even under races.
+  @@unique([gamePlayerId, questionId])
+  @@index([questionId])
+  @@index([answerOptionId, questionId])
+}
+
+/// Final standing of one player, written once when the game finishes.
+/// CHECK: rank >= 1, finalScore >= 0, correctCount >= 0.
+model GameResult {
+  id           String   @id @default(uuid()) @db.Uuid
+  gameId       String   @db.Uuid
+  gamePlayerId String   @db.Uuid
+  /// 1 is the winner. Tied players share a rank, so this is not unique.
+  rank         Int
+  finalScore   Int
+  correctCount Int
+  createdAt    DateTime @default(now())
+
+  game       Game       @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  /// Composite key: the player must belong to this game.
+  gamePlayer GamePlayer @relation(fields: [gamePlayerId, gameId], references: [id, gameId], onDelete: Cascade)
+
+  /// One result per player. gamePlayerId alone determines gameId, so this is per-player.
+  @@unique([gamePlayerId, gameId])
+  @@index([gameId, rank])
+}

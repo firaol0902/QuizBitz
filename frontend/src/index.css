@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+/* Phones whose browser toolbars leave little height. */
+@custom-variant short (@media (max-height: 620px));
+
+@theme {
+  --font-sans: ui-rounded, "SF Pro Rounded", "Nunito", "Segoe UI Variable Display", "Segoe UI",
+    system-ui, sans-serif;
+
+  --color-navy: #0b1033;
+  --color-surface: #171d52;
+  --color-raised: #252d78;
+  --color-line: #3b459c;
+  --color-muted: #bcc4f5;
+  --color-electric: #7c3aed;
+  --color-electric-bright: #a78bfa;
+  --color-sun: #ffd60a;
+  --color-danger: #fda4af;
+  --color-success: #6ee7b7;
+
+  /* Each has at least 4.5:1 contrast with white text. */
+  --color-answer-a: #c81e4a;
+  --color-answer-b: #1d5fd1;
+  --color-answer-c: #b45309;
+  --color-answer-d: #0f7a45;
+
+  --animate-pop: pop 350ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  --animate-rise: rise 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-urgent: urgent 1s ease-in-out infinite;
+  --animate-confetti: confetti 3.5s linear infinite;
+
+  @keyframes pop {
+    from { opacity: 0; transform: scale(0.8); }
+  }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(1.5rem); }
+  }
+  @keyframes urgent {
+    50% { transform: scale(1.1); }
+  }
+  @keyframes confetti {
+    from { transform: translateY(-10vh) rotate(0); }
+    to { transform: translateY(110vh) rotate(720deg); }
+  }
+}
+
+@layer base {
+  body {
+    @apply bg-navy font-sans text-white antialiased;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-sun);
+    outline-offset: 3px;
+  }
+  button:not(:disabled),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
