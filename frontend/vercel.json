@@ -3,19 +3,19 @@
   "rewrites": [
     {
       "source": "/socket.io/:path*",
-      "destination": "https://quizblitz-api.onrender.com/socket.io/:path*"
+      "destination": "https://quizblitz-api-z1we.onrender.com/socket.io/:path*"
     },
     {
       "source": "/auth/:path*",
-      "destination": "https://quizblitz-api.onrender.com/auth/:path*"
+      "destination": "https://quizblitz-api-z1we.onrender.com/auth/:path*"
     },
     {
       "source": "/api/:path*",
-      "destination": "https://quizblitz-api.onrender.com/api/:path*"
+      "destination": "https://quizblitz-api-z1we.onrender.com/api/:path*"
     },
     {
       "source": "/health",
-      "destination": "https://quizblitz-api.onrender.com/health"
+      "destination": "https://quizblitz-api-z1we.onrender.com/health"
     },
     {
       "source": "/(.*)",
