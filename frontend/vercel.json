@@ -2,6 +2,10 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
+      "source": "/socket.io/",
+      "destination": "https://quizblitz-api-z1we.onrender.com/socket.io/"
+    },
+    {
       "source": "/socket.io/:path*",
       "destination": "https://quizblitz-api-z1we.onrender.com/socket.io/:path*"
     },
